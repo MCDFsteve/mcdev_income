@@ -19,6 +19,9 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
   final _galleryKey = GlobalKey();
   final _gallery = PageController();
   final _number = NumberFormat.decimalPattern();
+  final _dateFormat = DateFormat('yyyy-MM-dd');
+  final List<LeaderboardEntry> _history = [];
+  late LeaderboardEntry _entry;
   McDevApi? _api;
   McDevApi? _commentsApi;
   LeaderboardResourceDetail? _detail;
@@ -29,10 +32,13 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
   bool _commentsLoading = false;
   bool _showComments = false;
   int _imageIndex = 0;
+  int _detailRequestId = 0;
+  int _commentsRequestId = 0;
 
   @override
   void initState() {
     super.initState();
+    _entry = widget.entry;
     _load();
   }
 
@@ -46,8 +52,55 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
     super.dispose();
   }
 
+  void _openRelated(ResourceCenterItem item) {
+    final nextEntry = LeaderboardEntry(
+      {
+        'item_id': item.id,
+        'item_name': item.name,
+        'developer_name': item.author,
+        if (item.iconUrl != null) 'icon_url': item.iconUrl,
+      },
+      type: item.isDesktop ? 'pc_download' : 'pe_download',
+      fallbackRank: 0,
+    );
+    _switchEntry(nextEntry, pushHistory: true);
+  }
+
+  void _goBackHistory() {
+    if (_history.isEmpty) return;
+    final previous = _history.removeLast();
+    _switchEntry(previous, pushHistory: false);
+  }
+
+  void _switchEntry(LeaderboardEntry nextEntry, {required bool pushHistory}) {
+    _api?.close();
+    _api = null;
+    _commentsApi?.close();
+    _commentsApi = null;
+    _commentsRequestId++;
+    setState(() {
+      if (pushHistory) {
+        _history.add(_entry);
+      }
+      _entry = nextEntry;
+      _detail = null;
+      _comments = null;
+      _error = null;
+      _commentsError = null;
+      _commentsLoading = false;
+      _showComments = false;
+      _imageIndex = 0;
+    });
+    if (_gallery.hasClients) {
+      _gallery.jumpToPage(0);
+    }
+    _load();
+  }
+
   Future<void> _loadComments({bool more = false}) async {
-    if (_commentsLoading || widget.entry.isDesktop) return;
+    if (_commentsLoading || _entry.isDesktop) return;
+    final requestId = ++_commentsRequestId;
+    final targetEntry = _entry;
     setState(() {
       _commentsLoading = true;
       _commentsError = null;
@@ -57,12 +110,14 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
       api = widget.apiFactory?.call() ?? McDevApi(cookie: '', category: 'pe');
       _commentsApi = api;
       final comments = await api.fetchLeaderboardResourceComments(
-        widget.entry,
+        targetEntry,
         length: more ? (_comments?.requestedLength ?? 0) + 20 : 20,
       );
-      if (mounted) setState(() => _comments = comments);
+      if (mounted && requestId == _commentsRequestId) {
+        setState(() => _comments = comments);
+      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && requestId == _commentsRequestId) {
         setState(
           () => _commentsError = error is McDevException
               ? error.message
@@ -74,7 +129,9 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
         api?.close();
         _commentsApi = null;
       }
-      if (mounted) setState(() => _commentsLoading = false);
+      if (mounted && requestId == _commentsRequestId) {
+        setState(() => _commentsLoading = false);
+      }
     }
   }
 
@@ -86,6 +143,10 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
   }
 
   Future<void> _load() async {
+    final requestId = ++_detailRequestId;
+    final targetEntry = _entry;
+    _api?.close();
+    _api = null;
     setState(() {
       _loading = true;
       _error = null;
@@ -94,10 +155,12 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
     try {
       api = widget.apiFactory?.call() ?? McDevApi(cookie: '', category: 'pe');
       _api = api;
-      final detail = await api.fetchLeaderboardResource(widget.entry);
-      if (mounted) setState(() => _detail = detail);
+      final detail = await api.fetchLeaderboardResource(targetEntry);
+      if (mounted && requestId == _detailRequestId) {
+        setState(() => _detail = detail);
+      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && requestId == _detailRequestId) {
         setState(
           () => _error = error is McDevException
               ? error.message
@@ -109,8 +172,25 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
         api?.close();
         _api = null;
       }
-      if (mounted) setState(() => _loading = false);
+      if (mounted && requestId == _detailRequestId) {
+        setState(() => _loading = false);
+      }
     }
+  }
+
+  Future<void> _openDeveloperProfile(
+    String developerId,
+    String fallbackName,
+  ) async {
+    await showOreDialog<void>(
+      context: context,
+      builder: (_) => _PeDeveloperProfileDialog(
+        developerId: developerId,
+        fallbackName: fallbackName,
+        apiFactory: widget.apiFactory,
+        onOpenLink: _openLink,
+      ),
+    );
   }
 
   Future<void> _copyCode(String code) async {
@@ -202,6 +282,8 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
   Widget _facts(LeaderboardResourceDetail detail) {
     final fields = <String, String>{
       if (detail.downloads != null) '总下载': _number.format(detail.downloads),
+      if (detail.weekDownloads != null)
+        '近 7 日下载': _number.format(detail.weekDownloads),
       if (detail.likes != null) '点赞': _number.format(detail.likes),
       if (detail.rating != null) '评分': detail.rating!.toStringAsFixed(1),
       if (detail.ratingCount != null)
@@ -210,44 +292,67 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
         '评论': _number.format(detail.commentCount),
       if (detail.priceLabel != null) '定价': detail.priceLabel!,
       if (detail.version.isNotEmpty) '版本': detail.version,
+      if (detail.createdAt != null)
+        '上架': _dateFormat.format(detail.createdAt!.toLocal()),
+      if (!detail.isDesktop && detail.updatedAt != null)
+        '更新': _dateFormat.format(detail.updatedAt!.toLocal()),
     };
-    if (fields.isEmpty) return const SizedBox.shrink();
+    final hasMcVersions = detail.isDesktop && detail.mcVersions.isNotEmpty;
+    if (fields.isEmpty && !hasMcVersions) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-          final columns = (constraints.maxWidth / (125 * scale)).floor().clamp(
-            2,
-            6,
-          );
-          return Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            children: [
-              for (final field in fields.entries)
-                SizedBox(
-                  width: (constraints.maxWidth - (columns - 1) * 12) / columns,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        field.key,
-                        style: Theme.of(context).textTheme.bodySmall,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (fields.isNotEmpty)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+                final columns = (constraints.maxWidth / (125 * scale))
+                    .floor()
+                    .clamp(2, 6);
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    for (final field in fields.entries)
+                      SizedBox(
+                        width:
+                            (constraints.maxWidth - (columns - 1) * 12) /
+                            columns,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              field.key,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              field.value,
+                              style: Theme.of(
+                                context,
+                              ).textTheme.titleMedium?.copyWith(fontSize: 16),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        field.value,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.titleMedium?.copyWith(fontSize: 16),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-        },
+                  ],
+                );
+              },
+            ),
+          if (hasMcVersions) ...[
+            if (fields.isNotEmpty) const SizedBox(height: 10),
+            Text('支持版本', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 2),
+            Text(
+              detail.mcVersions.join(' / '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -267,7 +372,7 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
         );
 
   Widget _resourceId() => Text(
-    '资源 ID  ${widget.entry.id}',
+    '资源 ID  ${_entry.id}',
     style: Theme.of(context).textTheme.bodySmall,
   );
 
@@ -360,7 +465,7 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _ratingSummary(detail),
-        if (widget.entry.isDesktop)
+        if (_entry.isDesktop)
           const Text('当前公开接口暂不提供端游评论与评分')
         else ...[
           if (comments != null) ...[
@@ -398,21 +503,107 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
     );
   }
 
+  Widget _relatedSection(List<ResourceCenterItem> items) {
+    final colors = OreTheme.of(context).colors;
+    return Padding(
+      key: const ValueKey('resource-related-section'),
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const OreDivider(),
+          const SizedBox(height: 12),
+          Text('相关推荐', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in items)
+                SizedBox(
+                  width: 210,
+                  child: OreCard(
+                    padding: EdgeInsets.zero,
+                    child: OreListTile(
+                      key: ValueKey('resource-related-${item.id}'),
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      onTap: () => _openRelated(item),
+                      title: Row(
+                        children: [
+                          SizedBox.square(
+                            dimension: 32,
+                            child: item.iconUrl?.isNotEmpty == true
+                                ? _image(item.iconUrl!, size: 32)
+                                : Icon(
+                                    Icons.extension_outlined,
+                                    size: 20,
+                                    color: colors.textMuted,
+                                  ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                                if (item.author.isNotEmpty)
+                                  Text(
+                                    item.author,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _content(LeaderboardResourceDetail detail) =>
       _showComments ? _commentsContent(detail) : _introContent(detail);
 
   Widget _introContent(LeaderboardResourceDetail detail) {
-    if (detail.description.isEmpty) return const Text('暂无资源介绍');
-    if (detail.isDesktop) return Text(detail.description);
-    return HtmlWidget(
-      detail.description,
-      onTapUrl: _openLink,
-      onLoadingBuilder: (_, _, _) =>
-          const Center(child: OreLoadingIndicator(size: 24)),
-      onErrorBuilder: (_, _, _) => const Text('内容暂时无法加载'),
-      customStylesBuilder: (element) => element.localName == 'img'
-          ? {'max-width': '100%', 'height': 'auto'}
-          : null,
+    final intro = detail.description.isEmpty
+        ? const Text('暂无资源介绍')
+        : detail.isDesktop
+        ? Text(detail.description)
+        : HtmlWidget(
+            detail.description,
+            onTapUrl: _openLink,
+            onLoadingBuilder: (_, _, _) =>
+                const Center(child: OreLoadingIndicator(size: 24)),
+            onErrorBuilder: (_, _, _) => const Text('内容暂时无法加载'),
+            customStylesBuilder: (element) => element.localName == 'img'
+                ? {'max-width': '100%', 'height': 'auto'}
+                : null,
+          );
+    if (!_entry.isDesktop || detail.relatedItems.isEmpty) {
+      return intro;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [intro, _relatedSection(detail.relatedItems)],
     );
   }
 
@@ -538,7 +729,7 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final entry = widget.entry;
+    final entry = _entry;
     final detail = _detail;
     final name = detail?.name.isNotEmpty == true ? detail!.name : entry.name;
     final author = detail?.author.isNotEmpty == true
@@ -546,6 +737,9 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
         : entry.author;
     final icon = detail?.iconUrl ?? entry.icon;
     final wide = MediaQuery.sizeOf(context).width >= 800;
+    final showDeveloperProfileButton =
+        !entry.isDesktop && detail != null && detail.developerId.isNotEmpty;
+
     return OreDialog(
       maxWidth: wide ? 920 : 620,
       insetPadding: const EdgeInsets.all(16),
@@ -560,6 +754,14 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_history.isNotEmpty) ...[
+                    OreIconButton(
+                      tooltip: '返回上一条',
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: _goBackHistory,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   if (icon?.isNotEmpty == true) ...[
                     SizedBox.square(
                       key: const ValueKey('resource-title-icon'),
@@ -584,12 +786,32 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
                           ),
                         ),
                         const SizedBox(height: 5),
-                        Text(
-                          [
-                            entry.isDesktop ? '电脑版' : '手机版',
-                            if (author.isNotEmpty) author,
-                          ].join(' · '),
-                          style: Theme.of(context).textTheme.bodySmall,
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              [
+                                entry.isDesktop ? '电脑版' : '手机版',
+                                if (author.isNotEmpty) author,
+                              ].join(' · '),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            if (showDeveloperProfileButton)
+                              OreButton(
+                                key: const ValueKey(
+                                  'resource-developer-profile-button',
+                                ),
+                                size: OreButtonSize.sm,
+                                variant: OreButtonVariant.secondary,
+                                onPressed: () => _openDeveloperProfile(
+                                  detail.developerId,
+                                  author,
+                                ),
+                                child: const Text('作者资料'),
+                              ),
+                          ],
                         ),
                         if (entry.rank > 0) ...[
                           const SizedBox(height: 4),
@@ -619,6 +841,192 @@ class _LeaderboardResourceDialogState extends State<LeaderboardResourceDialog> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PeDeveloperProfileDialog extends StatefulWidget {
+  const _PeDeveloperProfileDialog({
+    required this.developerId,
+    required this.fallbackName,
+    this.apiFactory,
+    required this.onOpenLink,
+  });
+
+  final String developerId;
+  final String fallbackName;
+  final McDevApi Function()? apiFactory;
+  final Future<bool> Function(String url) onOpenLink;
+
+  @override
+  State<_PeDeveloperProfileDialog> createState() =>
+      _PeDeveloperProfileDialogState();
+}
+
+class _PeDeveloperProfileDialogState extends State<_PeDeveloperProfileDialog> {
+  final _number = NumberFormat.decimalPattern();
+  McDevApi? _api;
+  PeDeveloperProfile? _profile;
+  String? _error;
+  bool _loading = true;
+  int _requestId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _api?.close();
+    _api = null;
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final requestId = ++_requestId;
+    _api?.close();
+    _api = null;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    McDevApi? api;
+    try {
+      api = widget.apiFactory?.call() ?? McDevApi(cookie: '', category: 'pe');
+      _api = api;
+      final profile = await api.fetchPeDeveloperProfile(widget.developerId);
+      if (mounted && requestId == _requestId) {
+        setState(() => _profile = profile);
+      }
+    } catch (error) {
+      if (mounted && requestId == _requestId) {
+        setState(
+          () => _error = error is McDevException
+              ? error.message
+              : '暂时无法加载作者资料，请重试',
+        );
+      }
+    } finally {
+      if (identical(_api, api)) {
+        api?.close();
+        _api = null;
+      }
+      if (mounted && requestId == _requestId) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = _profile;
+    final displayName = profile?.name.isNotEmpty == true
+        ? profile!.name
+        : (widget.fallbackName.isNotEmpty ? widget.fallbackName : '作者资料');
+    final metaParts = <String>[
+      if (profile?.className.isNotEmpty == true) profile!.className,
+      if (profile?.grade != null) 'Lv.${profile!.grade}',
+      if (profile?.followers != null)
+        '${_number.format(profile!.followers)} 粉丝',
+    ];
+
+    return OreAlertDialog(
+      title: Text(displayName),
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: min(460, MediaQuery.sizeOf(context).width - 80),
+          maxHeight: min(420, MediaQuery.sizeOf(context).height * 0.6),
+        ),
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: OreLoadingIndicator()),
+              )
+            : _error != null
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_error!),
+                  const SizedBox(height: 12),
+                  OreButton(onPressed: _load, child: const Text('重试')),
+                ],
+              )
+            : _LeaderboardDetailScrollPane(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        SizedBox.square(
+                          dimension: 48,
+                          child: profile?.avatarUrl != null
+                              ? Image.network(
+                                  profile!.avatarUrl!,
+                                  width: 48,
+                                  height: 48,
+                                  fit: BoxFit.cover,
+                                  loadingBuilder: (context, child, progress) =>
+                                      progress == null
+                                      ? child
+                                      : const Center(
+                                          child: OreLoadingIndicator(size: 18),
+                                        ),
+                                  errorBuilder: (_, _, _) => const Center(
+                                    child: Icon(Icons.person_outline, size: 24),
+                                  ),
+                                )
+                              : const Center(
+                                  child: Icon(Icons.person_outline, size: 24),
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                displayName,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              if (metaParts.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  metaParts.join(' · '),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (profile?.introHtml.isNotEmpty == true) ...[
+                      const SizedBox(height: 12),
+                      const OreDivider(),
+                      const SizedBox(height: 12),
+                      HtmlWidget(
+                        profile!.introHtml,
+                        onTapUrl: widget.onOpenLink,
+                        onLoadingBuilder: (_, _, _) =>
+                            const Center(child: OreLoadingIndicator(size: 20)),
+                        onErrorBuilder: (_, _, _) => const Text('简介暂时无法加载'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+      ),
+      actions: [
+        OreButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
     );
   }
 }

@@ -15,6 +15,7 @@ import 'resource_upload.dart';
 part 'resource_commands.dart';
 part 'local_commands.dart';
 part 'income_commands.dart';
+part 'store_commands.dart';
 
 /// A standalone Dart command surface. It never initializes Flutter or a window.
 class McdevCli {
@@ -296,6 +297,7 @@ class McdevCli {
             : null,
       };
     }
+    if (path.startsWith('store ')) return _store(path.substring(6));
     if (path.startsWith('auth ')) return _auth(path.substring(5));
     if (path.startsWith('resource ')) return _resource(path.substring(9));
     if (path.startsWith('media ')) return _media(path.substring(6));

@@ -126,24 +126,32 @@ void main() {
         expect(dialog.entry.rank, 0);
         expect(find.text(java ? 'Java 详情' : 'PE 详情'), findsOneWidget);
         expect(find.textContaining('#0'), findsNothing);
-        final details = backend.requests.where(
+        final publicPosts = backend.requests.where(
           (request) => request.method == 'POST',
         );
-        expect(details, hasLength(1));
-        final request = details.single;
-        expect(
-          request.url.host,
-          java
-              ? 'x19mclobt.nie.netease.com'
-              : 'g79apigatewayobt.nie.netease.com',
+        expect(publicPosts, isNotEmpty);
+        final primaryPath = java
+            ? '/item/query/search-by-iid'
+            : '/h5/pe-item-detail-v2';
+        final expectedHost = java
+            ? 'x19mclobt.nie.netease.com'
+            : 'g79apigatewayobt.nie.netease.com';
+        final primaryRequests = publicPosts.where(
+          (request) => request.url.path == primaryPath,
         );
+        expect(primaryRequests, hasLength(1));
+        final request = primaryRequests.single;
+        expect(request.url.host, expectedHost);
         expect(
           jsonDecode(request.body)['item_id'],
           java ? '4635523327531425944' : '4685624094850259947',
         );
-        expect(request.headers.keys.map((key) => key.toLowerCase()), [
-          'content-type',
-        ]);
+        for (final post in publicPosts) {
+          expect(post.url.host, expectedHost);
+          expect(post.headers.keys.map((key) => key.toLowerCase()), [
+            'content-type',
+          ]);
+        }
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.byType(LeaderboardResourceDialog), findsNothing);

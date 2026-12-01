@@ -1,5 +1,10 @@
 import 'package:args/args.dart';
-import '../core.dart' show leaderboardTypes, leaderboardKinds, mailboxTypes;
+import '../core.dart'
+    show
+        leaderboardTypes,
+        leaderboardKinds,
+        mailboxTypes,
+        resourceCenterChannels;
 
 class CliCommand {
   CliCommand(
@@ -91,6 +96,72 @@ final cliCommands = <CliCommand>[
     p.addOption('limit', defaultsTo: '30');
   }),
   CliCommand('mail show', '读取邮件正文（与网页一致，会将此邮件标记为已读）', '<id>', 1, 1),
+  CliCommand('store new', '查看手游（PE）每周新品热门榜（上新情况）', '', 0, 0, (p) {
+    p.addOption('date', help: '周四日期 YYYYMMDD，默认最新有效周');
+    p.addOption('limit', defaultsTo: '50', help: '返回条数，1 到 100');
+  }),
+  CliCommand('store list', '浏览资源中心（PE 各榜单 / PC 公开榜）', '', 0, 0, (p) {
+    p.addOption(
+      'platform',
+      defaultsTo: 'pe',
+      allowed: ['pe', 'pc'],
+      allowedHelp: {'pe': '手游 (PE)', 'pc': '端游 (PC)'},
+      help: '资源中心平台',
+    );
+    p.addOption(
+      'channel',
+      allowed: resourceCenterChannels.keys,
+      allowedHelp: resourceCenterChannels,
+      help: '频道；默认按平台（pe 为 pe_week_new，pc 为 pc_download）',
+    );
+    p.addOption(
+      'kind',
+      defaultsTo: 'mods',
+      allowed: leaderboardKinds.keys,
+      allowedHelp: leaderboardKinds,
+      help: '手游榜单分类（pe_hot / pe_download / pe_sell）',
+    );
+    p.addOption(
+      'item-type',
+      defaultsTo: 'comp',
+      allowed: ['comp', 'game'],
+      allowedHelp: {'comp': '组件 (2)', 'game': '游戏 (1)'},
+      help: '端游公开榜类型',
+    );
+    p.addOption('date', help: '周四日期 YYYYMMDD，仅 pe_week_new 可用');
+    p.addOption('page', defaultsTo: '1', help: '页码，从 1 开始');
+    p.addOption('limit', help: '每页条数，1 到 100（默认按平台：PE 50，PC 16）');
+  }),
+  CliCommand(
+    'store search',
+    '搜索资源中心模组（支持关键词、组件 ID 或分享链接）',
+    '<query>',
+    1,
+    1,
+    (p) {
+      p.addOption(
+        'platform',
+        defaultsTo: 'pe',
+        allowed: ['pe', 'pc'],
+        allowedHelp: {'pe': '手游 (PE)', 'pc': '端游 (PC)'},
+        help: '资源中心平台',
+      );
+      p.addOption('limit', defaultsTo: '50', help: '返回条数上限，1 到 100');
+    },
+  ),
+  CliCommand('store detail', '查询单个模组完整简介与公开元数据（免登录）', '<id>', 1, 1, (p) {
+    p.addOption(
+      'platform',
+      defaultsTo: 'pe',
+      allowed: ['pe', 'pc'],
+      allowedHelp: {'pe': '手游 (PE)', 'pc': '端游 (PC)'},
+      help: '资源平台',
+    );
+    p.addFlag('comments', negatable: false, help: '一并拉取公开评论（仅手游 pe 支持）');
+    p.addOption('comments-limit', defaultsTo: '20', help: '拉取评论条数，1 到 100');
+    p.addFlag('developer', negatable: false, help: '一并拉取开发者主页公开资料（仅手游 pe 支持）');
+  }),
+  CliCommand('store developer', '查询手游（PE）开发者主页公开资料（免登录）', '<developer_id>', 1, 1),
   CliCommand('schema', '输出全部命令和上传清单结构，供 Agent 自发现', '', 0, 0),
   CliCommand(
     'auth login',

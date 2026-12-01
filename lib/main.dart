@@ -40,6 +40,7 @@ part 'pages/mailbox_page.dart';
 part 'widgets/mailbox_button.dart';
 part 'pages/mods_page.dart';
 part 'pages/resource_management_page.dart';
+part 'pages/resource_center_page.dart';
 part 'pages/resource_editor_page.dart';
 part 'pages/resource_review_page.dart';
 part 'pages/resource_price_dialog.dart';

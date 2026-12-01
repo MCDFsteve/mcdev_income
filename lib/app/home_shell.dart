@@ -6,11 +6,13 @@ class HomeShell extends StatefulWidget {
     this.developmentSupported,
     this.developmentPageBuilder,
     this.developmentSupportProbe,
+    this.resourceCenterPageBuilder,
   });
 
   final bool? developmentSupported;
   final WidgetBuilder? developmentPageBuilder;
   final Future<bool> Function()? developmentSupportProbe;
+  final WidgetBuilder? resourceCenterPageBuilder;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -18,6 +20,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  bool _resourceCenterVisited = false;
   bool _developmentSupported = false;
   bool _developmentVisited = false;
   StreamSubscription<String?>? _expiredSubscription;
@@ -99,19 +102,29 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  int get _resourceCenterIndex => _titles.indexOf('资源中心');
+  int get _developmentIndex => _titles.indexOf('开发');
+  int get _settingsIndex => _titles.indexOf('设置');
+
   Future<void> _detectDevelopment() async {
     final supported =
         await (widget.developmentSupportProbe ?? supportsDevelopment)();
     if (!mounted || !supported) return;
     setState(() {
-      if (_index == 4) _index = 5;
+      final wasSettings = _index == _settingsIndex;
       _developmentSupported = true;
+      if (wasSettings) {
+        _index = _settingsIndex;
+      }
     });
   }
 
   void _select(int value) => setState(() {
     _index = value;
-    if (_developmentSupported && value == 4) _developmentVisited = true;
+    if (value == _resourceCenterIndex) _resourceCenterVisited = true;
+    if (_developmentSupported && value == _developmentIndex) {
+      _developmentVisited = true;
+    }
   });
 
   List<String> get _titles => [
@@ -119,14 +132,16 @@ class _HomeShellState extends State<HomeShell> {
     '收益汇总',
     'Mod 列表',
     '资源管理',
+    '资源中心',
     if (_developmentSupported) '开发',
     '设置',
   ];
-  List<(IconData, String)> get _navEntries => [
+  List<(IconData, String)> _navEntriesFor({required bool isWide}) => [
     (Icons.home, '主页'),
     (Icons.query_stats, '收益'),
     (Icons.view_list, 'Mod'),
     (Icons.inventory_2, '资源'),
+    (Icons.storefront, isWide ? '资源中心' : '商店'),
     if (_developmentSupported) (Icons.code, '开发'),
     (Icons.settings, '设置'),
   ];
@@ -136,6 +151,14 @@ class _HomeShellState extends State<HomeShell> {
     const IncomePage(),
     const ModsPage(),
     const ResourceManagementPage(),
+    _resourceCenterVisited
+        ? KeyedSubtree(
+            key: const ValueKey('shell-resource-center'),
+            child:
+                widget.resourceCenterPageBuilder?.call(context) ??
+                const ResourceCenterPage(),
+          )
+        : const SizedBox.shrink(key: ValueKey('shell-resource-center')),
     if (_developmentSupported)
       _developmentVisited
           ? KeyedSubtree(
@@ -158,7 +181,11 @@ class _HomeShellState extends State<HomeShell> {
     return painter.width;
   }
 
-  bool _canShowNavLabels(BuildContext context, double? buttonWidth) {
+  bool _canShowNavLabels(
+    BuildContext context,
+    List<(IconData, String)> navEntries,
+    double? buttonWidth,
+  ) {
     if (buttonWidth == null) {
       return true;
     }
@@ -166,16 +193,20 @@ class _HomeShellState extends State<HomeShell> {
     final padding = ore.borderWidth * OreTokens.buttonPadMdHUnits;
     final iconSize = 16.0;
     final gap = OreTokens.gapXs;
-    final maxLabelWidth = _navEntries
+    final maxLabelWidth = navEntries
         .map((entry) => _navLabelWidth(context, entry.$2))
         .fold<double>(0, (value, element) => element > value ? element : value);
     final neededWidth = padding * 2 + iconSize + gap + maxLabelWidth;
     return buttonWidth >= neededWidth;
   }
 
-  List<Widget> _buildNavItems(BuildContext context, {double? buttonWidth}) {
-    final showLabels = _canShowNavLabels(context, buttonWidth);
-    return _navEntries.map((entry) {
+  List<Widget> _buildNavItems(
+    BuildContext context,
+    List<(IconData, String)> navEntries, {
+    double? buttonWidth,
+  }) {
+    final showLabels = _canShowNavLabels(context, navEntries, buttonWidth);
+    return navEntries.map((entry) {
       final icon = OrePixelIcon(icon: entry.$1, size: 16);
       if (!showLabels) {
         return icon;
@@ -196,13 +227,25 @@ class _HomeShellState extends State<HomeShell> {
     final width = MediaQuery.of(context).size.width;
     final isWide = width >= 900;
     final ore = OreTheme.of(context);
-    final navCount = _navEntries.length;
+    final navEntries = _navEntriesFor(isWide: isWide);
+    final navCount = navEntries.length;
     final overlap = ore.borderWidth;
     final mobileButtonWidth = (width + overlap * (navCount - 1)) / navCount;
-    final railButtonWidth = OreTokens.controlHeightMd * 3;
+    final maxRailLabelWidth = navEntries
+        .map((entry) => _navLabelWidth(context, entry.$2))
+        .fold<double>(0, (value, element) => element > value ? element : value);
+    final railButtonWidth = max(
+      OreTokens.controlHeightMd * 3,
+      ore.borderWidth * OreTokens.buttonPadMdHUnits * 2 +
+          16 +
+          OreTokens.gapXs +
+          maxRailLabelWidth +
+          OreTokens.gapSm,
+    );
     final navPalette = _fixedBarPalette();
     final navItems = _buildNavItems(
       context,
+      navEntries,
       buttonWidth: isWide ? null : mobileButtonWidth,
     );
 
@@ -255,16 +298,16 @@ class _HomeShellState extends State<HomeShell> {
       body: IndexedStack(index: _index, children: _pages),
       bottomNavigationBar: SafeArea(
         top: false,
-        child: !_canShowNavLabels(context, mobileButtonWidth)
+        child: !_canShowNavLabels(context, navEntries, mobileButtonWidth)
             ? ColoredBox(
                 color: navPalette.background,
                 child: Row(
                   children: [
-                    for (var i = 0; i < _navEntries.length; i++)
+                    for (var i = 0; i < navEntries.length; i++)
                       Expanded(
                         child: OreIconButton(
-                          icon: OrePixelIcon(icon: _navEntries[i].$1, size: 20),
-                          tooltip: _navEntries[i].$2,
+                          icon: OrePixelIcon(icon: navEntries[i].$1, size: 20),
+                          tooltip: navEntries[i].$2,
                           color: i == _index
                               ? ore.colors.success
                               : ore.colors.textPrimary,

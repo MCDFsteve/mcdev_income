@@ -182,15 +182,19 @@ void main() {
       final detail = await api.fetchLeaderboardResource(
         resourceEntry('pc_like'),
       );
-      final request = backend.requests.single;
+      final request = backend.requests.firstWhere(
+        (r) => r.url.path == '/item/query/search-by-iid',
+      );
       expect(
         request.url.toString(),
         'https://x19mclobt.nie.netease.com/item/query/search-by-iid',
       );
       expect(jsonDecode(request.body), {'item_id': pcId});
-      expect(request.headers.keys.map((key) => key.toLowerCase()), [
-        'content-type',
-      ]);
+      for (final sent in backend.requests) {
+        expect(sent.headers.keys.map((key) => key.toLowerCase()), [
+          'content-type',
+        ]);
+      }
       expect(detail.isDesktop, isTrue);
       expect(detail.name, '连锁采集');
       expect(detail.likes, 182677);

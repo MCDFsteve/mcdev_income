@@ -187,6 +187,7 @@ mcdev jobs resolve 任务号 --not-created --yes
 | --- | --- |
 | 概览 / 账号信息 | `overview` / `profile`（过滤密码、Token 等凭证字段） |
 | 排行榜 | `rank --type pe_download --kind mods --page 1 --limit 50` |
+| 资源中心 | `store new` / `store list` / `store search <query>` / `store detail <id>` / `store developer <developer_id>` |
 | 邮件 | `mail count` / `mail list --unread --type review_notice -q 审核` / `mail show 邮件编号` |
 | 作品查询 | `list -c pe --status init --page 1 --limit 30`，`--all` 获取全部页 |
 | PC / 网络作品只读查询 | `list -c pc` / `list -c multi` / `list -c pe_multi` |
@@ -226,6 +227,31 @@ mcdev mail show 邮件编号                    # 读取正文，并将这封邮
 排行榜 `--type` 支持 `pe_hot`（热门飙升）、`hot_search`（热搜）、`pe_download`（手游免费）、`pe_sell`（手游畅销）、`pc_download`（端游下载）、`pc_like`（端游点赞）。热门飙升与热搜需要平台账号的 `can_us_rank` 权限；没有权限可选 `pe_download` 等普通榜单。`--kind` 支持 `mods/maps/textures/multiplayer`，热搜榜不按作品类别筛选。`--limit` 为 1–100。
 
 邮件 `--type` 支持 `all/system_notice/review_notice/important_notice/income_notice/issue_feedback/notify`。列表返回 `_id` 供 `mail show` 使用，正文保留平台原始 HTML 或纯文本。打开邮件会触发平台的已读行为，GUI 与 CLI 相同。邮件列表默认每页 30 条，排行榜默认 50 条；均返回 `total/items/next_offset`，最后一页 `next_offset` 为 `null`。
+
+## 资源中心（`store`）
+
+```sh
+mcdev store new                                      # 手游最新有效周新品热门榜
+mcdev store new --date 20260402 --limit 20           # 指定周四日期
+mcdev store list --platform pe --channel pe_sell --kind mods
+mcdev store list --platform pc --channel pc_download --item-type comp   # 免登录
+mcdev store search 惊变 --platform pe                 # 关键词检索（需登录）
+mcdev store search 4660123456789012345 --platform pe # 资源 ID / 分享链接直查（免登录）
+mcdev store search 惊变 --platform pc                 # 端游检索（免登录自动降级公开榜）
+mcdev store detail 4660123456789012345 --comments --developer           # 免登录
+mcdev store detail 4660123456789012345 --platform pc                    # 免登录，含封面/价格/版本/相关推荐
+mcdev store developer 12345678                       # 手游开发者主页公开资料（免登录）
+```
+
+| 命令 | 参数与选项 | 登录要求 | 说明 |
+| --- | --- | --- | --- |
+| `store new` | `--date <YYYYMMDD>`、`--limit <1-100>`（默认 `50`） | 需要开发者会话 | 查看手游（PE）每周新品热门榜；省略 `--date` 时自动取最新有效周并在空榜时回退上一周 |
+| `store list` | `--platform <pe\|pc>`（默认 `pe`）、`--channel`（`pe_week_new`/`pe_hot`/`pe_download`/`pe_sell`/`pc_download`/`pc_like`）、`--kind <mods\|maps\|textures\|multiplayer>`、`--item-type <comp\|game>`、`--date <YYYYMMDD>`（仅 `pe_week_new`）、`--page`（默认 `1`）、`--limit`（PE 默认 `50`，PC 默认 `16`） | PE 需登录；PC 免登录 | 浏览手游榜单或端游公开榜单；频道默认按平台（PE 为 `pe_week_new`，PC 为 `pc_download`） |
+| `store search <query>` | `<query>`（关键词、数字 ID 或分享链接）、`--platform <pe\|pc>`（默认 `pe`）、`--limit <1-100>`（默认 `50`） | ID 直查免登录；PC 关键词免登录（已登录优先扩大范围）；PE 关键词需登录 | 支持按资源 ID 精确直查或跨榜单关键词检索，输出附 `scope_note` 说明检索范围 |
+| `store detail <id>` | `<id>`（数字 ID 或分享链接）、`--platform <pe\|pc>`（默认 `pe`）、`--comments`（仅 PE）、`--comments-limit <1-100>`（默认 `20`）、`--developer`（仅 PE） | 免登录 | 查询单个资源完整简介与公开元数据；PC 自动补全封面、价格、支持 MC 版本与相关推荐 |
+| `store developer <developer_id>` | `<developer_id>` | 免登录 | 查询手游（PE）开发者主页公开资料（名称、简介 HTML、粉丝数、头像、等级等） |
+
+所有时间戳统一输出 UTC ISO-8601 字符串，周报日期区间 `start_date` / `end_date` 输出 `YYYY-MM-DD`。
 
 ## Agent 输出协议
 
