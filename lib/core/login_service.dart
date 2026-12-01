@@ -49,6 +49,19 @@ class LoginService {
   static const _mcdevHost = 'mcdev.webapp.163.com';
   static const _launcherHost = 'mc-launcher.webapp.163.com';
   static const _ursHost = 'dl.reg.163.com';
+  static const List<String> _trustedUrsDomains = [
+    '163.com',
+    'netease.com',
+    '126.com',
+    '126.net',
+    'yeah.net',
+  ];
+  static const int _maxNextUrls = 16;
+  static const int _maxCookieRedirectHops = 3;
+  static const int _vdfMaxTimeCapMs = 10000;
+  static const int _vdfMaxIterations = 5000000;
+  static const int _vdfMaxHexLength = 1024;
+  static const int _vdfMaxFieldLength = 4096;
   static const _ursProduct = 'x19_developer';
   static const _ursPromark = 'kBSLIYY';
   static const _ursSm4Key = 'BC60B8B9E4FFEFFA219E5AD77F11F9E2';
@@ -502,7 +515,9 @@ class LoginService {
     return _solveUrsVdfPower(info);
   }
 
-  static Map<String, dynamic> _solveUrsVdfPower(Map<String, dynamic> info) {
+  static Future<Map<String, dynamic>> _solveUrsVdfPower(
+    Map<String, dynamic> info,
+  ) async {
     final hashFunc = info['hashFunc']?.toString();
     if (hashFunc != 'VDF_FUNCTION') {
       throw McDevException(
@@ -517,8 +532,8 @@ class LoginService {
     }
     final args = Map<String, dynamic>.from(argsRaw);
     final puzzle = args['puzzle']?.toString() ?? '';
-    final modulusHex = args['mod']?.toString() ?? '';
-    final xHex = args['x']?.toString() ?? '';
+    final modulusHex = args['mod']?.toString().trim() ?? '';
+    final xHex = args['x']?.toString().trim() ?? '';
     final iterations = _intFromDynamic(args['t']) ?? 0;
     final maxTimeMs = _intFromDynamic(info['maxTime']) ?? 1050;
     final minTimeMs = _intFromDynamic(info['minTime']) ?? 1000;
@@ -530,7 +545,50 @@ class LoginService {
         sid.isEmpty) {
       throw McDevException('网易登录安全验证参数不完整', _ursUri('powGetP'));
     }
+    if (puzzle.length > _vdfMaxFieldLength ||
+        sid.length > _vdfMaxFieldLength ||
+        modulusHex.length > _vdfMaxHexLength ||
+        xHex.length > _vdfMaxHexLength ||
+        iterations > _vdfMaxIterations ||
+        minTimeMs < 0 ||
+        maxTimeMs <= 0 ||
+        minTimeMs > _vdfMaxTimeCapMs ||
+        maxTimeMs > _vdfMaxTimeCapMs) {
+      throw McDevException('网易登录安全验证参数超出安全上限', _ursUri('powGetP'));
+    }
 
+    final modulus = BigInt.tryParse(modulusHex, radix: 16);
+    final initialX = BigInt.tryParse(xHex, radix: 16);
+    if (modulus == null ||
+        initialX == null ||
+        modulus <= BigInt.one ||
+        initialX < BigInt.zero) {
+      throw McDevException('网易登录安全验证参数无效', _ursUri('powGetP'));
+    }
+
+    final effectiveMinTimeMs = min(minTimeMs, maxTimeMs);
+    return runVdfComputation(
+      () => _computeUrsVdfProof(
+        puzzle: puzzle,
+        modulusHex: modulusHex,
+        xHex: xHex,
+        iterations: iterations,
+        minTimeMs: effectiveMinTimeMs,
+        maxTimeMs: maxTimeMs,
+        sid: sid,
+      ),
+    );
+  }
+
+  static Map<String, dynamic> _computeUrsVdfProof({
+    required String puzzle,
+    required String modulusHex,
+    required String xHex,
+    required int iterations,
+    required int minTimeMs,
+    required int maxTimeMs,
+    required String sid,
+  }) {
     final modulus = BigInt.parse(modulusHex, radix: 16);
     var x = BigInt.parse(xHex, radix: 16);
     final stopwatch = Stopwatch()..start();
@@ -538,7 +596,8 @@ class LoginService {
     while (count < iterations || stopwatch.elapsedMilliseconds < minTimeMs) {
       x = (x * x) % modulus;
       count++;
-      if (stopwatch.elapsedMilliseconds > maxTimeMs) {
+      if (count >= _vdfMaxIterations ||
+          stopwatch.elapsedMilliseconds > maxTimeMs) {
         break;
       }
     }
@@ -562,6 +621,62 @@ class LoginService {
     };
   }
 
+  static bool isTrustedUrsCookieUri(Uri uri) {
+    if (uri.scheme.toLowerCase() != 'https') {
+      return false;
+    }
+    if (uri.userInfo.isNotEmpty) {
+      return false;
+    }
+    if (uri.hasPort && uri.port != 443) {
+      return false;
+    }
+    final host = uri.host.toLowerCase().trim();
+    if (host.isEmpty) {
+      return false;
+    }
+    for (final domain in _trustedUrsDomains) {
+      if (host == domain || host.endsWith('.$domain')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Uri? _normalizeTrustedNextUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null) {
+      return null;
+    }
+    final scheme = parsed.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') {
+      return null;
+    }
+    final normalized = scheme == 'http'
+        ? parsed.replace(scheme: 'https')
+        : parsed;
+    if (!isTrustedUrsCookieUri(normalized)) {
+      return null;
+    }
+    return normalized;
+  }
+
+  static Uri? _resolveTrustedRedirect(Uri currentUri, String location) {
+    final parsed = Uri.tryParse(location.trim());
+    if (parsed == null) {
+      return null;
+    }
+    final resolved = currentUri.resolveUri(parsed);
+    if (!isTrustedUrsCookieUri(resolved)) {
+      return null;
+    }
+    return resolved;
+  }
+
   static Future<void> _completeUrsCookieSet({
     required http.Client client,
     required Map<String, String> cookies,
@@ -571,14 +686,27 @@ class LoginService {
     if (nextUrls is! Iterable) {
       return;
     }
+    var inspected = 0;
     for (final value in nextUrls) {
+      if (inspected >= _maxNextUrls) {
+        CoreRuntime.log(
+          'LoginService._completeUrsCookieSet truncated nextUrls at $_maxNextUrls',
+        );
+        break;
+      }
+      inspected++;
       final raw = value?.toString();
       if (raw == null || raw.isEmpty) {
         continue;
       }
-      final url = raw.replaceFirst('http://', 'https://');
-      final uri = Uri.parse(url);
-      if (uri.path == '/dl/zj/mail/go') {
+      final uri = _normalizeTrustedNextUrl(raw);
+      if (uri == null) {
+        CoreRuntime.log(
+          'LoginService._completeUrsCookieSet blocked untrusted nextUrl',
+        );
+        continue;
+      }
+      if (uri.host.toLowerCase() == _ursHost && uri.path == '/dl/zj/mail/go') {
         await _postUrsJson(
           client: client,
           cookies: cookies,
@@ -586,16 +714,54 @@ class LoginService {
           data: _rawQueryParameters(uri),
         );
       } else {
-        final response = await client.get(
-          uri,
-          headers: {
-            'Accept': '*/*',
-            'Referer': 'https://$_ursHost/webzj/v1.0.1/pub/index_dl2.html',
-            if (cookies.isNotEmpty) 'Cookie': _buildCookieHeader(cookies),
-          },
+        await _getTrustedUrsCookieUri(
+          client: client,
+          cookies: cookies,
+          initialUri: uri,
         );
-        _mergeSetCookies(cookies, response);
       }
+    }
+  }
+
+  static Future<void> _getTrustedUrsCookieUri({
+    required http.Client client,
+    required Map<String, String> cookies,
+    required Uri initialUri,
+  }) async {
+    var currentUri = initialUri;
+    for (var hop = 0; hop <= _maxCookieRedirectHops; hop++) {
+      final request = http.Request('GET', currentUri)
+        ..followRedirects = false
+        ..maxRedirects = 0
+        ..headers.addAll({
+          'Accept': '*/*',
+          'Referer': 'https://$_ursHost/webzj/v1.0.1/pub/index_dl2.html',
+          if (cookies.isNotEmpty) 'Cookie': _buildCookieHeader(cookies),
+        });
+      final streamed = await client.send(request);
+      final response = await http.Response.fromStream(streamed);
+      _mergeSetCookies(cookies, response);
+      if (response.statusCode < 300 || response.statusCode >= 400) {
+        return;
+      }
+      if (hop >= _maxCookieRedirectHops) {
+        CoreRuntime.log(
+          'LoginService._completeUrsCookieSet stopped at max redirect hops',
+        );
+        return;
+      }
+      final location = response.headers['location'];
+      if (location == null || location.trim().isEmpty) {
+        return;
+      }
+      final nextUri = _resolveTrustedRedirect(currentUri, location);
+      if (nextUri == null) {
+        CoreRuntime.log(
+          'LoginService._completeUrsCookieSet blocked untrusted redirect',
+        );
+        return;
+      }
+      currentUri = nextUri;
     }
   }
 

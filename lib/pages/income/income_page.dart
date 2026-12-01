@@ -1,7 +1,9 @@
 part of mcdev_income_app;
 
 class IncomePage extends StatefulWidget {
-  const IncomePage({super.key});
+  const IncomePage({super.key, this.apiFactory});
+
+  final McDevApi Function(String category)? apiFactory;
 
   @override
   State<IncomePage> createState() => _IncomePageState();
@@ -58,10 +60,13 @@ class _IncomePageState extends State<IncomePage> {
   final ScrollController _rightScrollController = ScrollController();
   List<IncomePreset> _presets = [];
   String? _selectedPresetId;
+  int _modsRequest = 0;
+  int _queryRequest = 0;
 
   @override
   void initState() {
     super.initState();
+    LoginCookieHelper.sessionRevision.addListener(_onSessionChanged);
     _restorePreferences();
     _defaultInternalRatioController.addListener(_onShareParamChanged);
     _defaultNeteaseRatioController.addListener(_onShareParamChanged);
@@ -70,6 +75,7 @@ class _IncomePageState extends State<IncomePage> {
 
   @override
   void dispose() {
+    LoginCookieHelper.sessionRevision.removeListener(_onSessionChanged);
     for (final controller in _internalRatioControllers.values) {
       controller.dispose();
     }
@@ -85,6 +91,36 @@ class _IncomePageState extends State<IncomePage> {
     _leftScrollController.dispose();
     _rightScrollController.dispose();
     super.dispose();
+  }
+
+  void _onSessionChanged() {
+    if (!mounted) {
+      return;
+    }
+    _modsRequest++;
+    _queryRequest++;
+    setState(() {
+      _loading = false;
+      _error = null;
+      _downloadError = null;
+      _totalDiamonds = 0;
+      _totalPoints = 0;
+      _totalDownloads = 0;
+      _refundPendingOrders = 0;
+      _refundedOrders = 0;
+      _refundOtherOrders = 0;
+      _processed = 0;
+      _totalMods = 0;
+      _diamondPricedMods = 0;
+      _emeraldPricedMods = 0;
+      _otherPricedMods = 0;
+      _summaries = [];
+      _mods = [];
+      _modsCategory = null;
+      _modsLoading = false;
+      _modsError = null;
+    });
+    _loadMods(silent: true);
   }
 
   void _onShareParamChanged() {
@@ -385,40 +421,10 @@ class _IncomePageState extends State<IncomePage> {
   Future<String?> _promptPresetName({
     required String title,
     String? initial,
-  }) async {
-    final controller = TextEditingController(text: initial ?? '');
-    final result = await showOreDialog<String>(
-      context: context,
-      builder: (context) {
-        final dialogButtonWidth = OreTokens.controlHeightMd * 3;
-        return OreAlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: '预设名称',
-              border: OutlineInputBorder(),
-            ),
-            autofocus: true,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-              width: dialogButtonWidth,
-            ),
-            ElevatedButton(
-              onPressed: () =>
-                  Navigator.of(context).pop(controller.text.trim()),
-              child: const Text('确定'),
-              width: dialogButtonWidth,
-            ),
-          ],
-        );
-      },
-    );
-    return result;
-  }
+  }) => showOreDialog<String>(
+    context: context,
+    builder: (_) => _PresetNameDialog(title: title, initial: initial ?? ''),
+  );
 
   IncomePreset _buildPreset({required String id, required String name}) {
     final modIds = _currentSelectedModIds();
@@ -569,12 +575,24 @@ class _IncomePageState extends State<IncomePage> {
     }
   }
 
+  McDevApi _createApi(String cookieHeader, ModCategory category) =>
+      widget.apiFactory?.call(modCategoryValue(category)) ??
+      McDevApi(cookie: cookieHeader, category: modCategoryValue(category));
+
   Future<List<ModItem>> _loadMods({bool silent = false}) async {
-    final cookieHeader = await LoginCookieHelper.buildCookieHeader();
-    if (cookieHeader.isEmpty) {
-      if (!silent && mounted) {
+    final request = ++_modsRequest;
+    final category = _category;
+    final cookieHeader = widget.apiFactory == null
+        ? await LoginCookieHelper.buildCookieHeader()
+        : '';
+    if (!mounted || request != _modsRequest) {
+      return [];
+    }
+    if (cookieHeader.isEmpty && widget.apiFactory == null) {
+      if (!silent) {
         setState(() {
           _mods = [];
+          _modsCategory = null;
           _modsLoading = false;
           _modsError = '请先到“设置”里登录。';
         });
@@ -582,28 +600,23 @@ class _IncomePageState extends State<IncomePage> {
       return [];
     }
 
-    if (mounted) {
-      setState(() {
-        _modsLoading = true;
-        if (!silent) {
-          _modsError = null;
-        }
-      });
-    }
+    setState(() {
+      _modsLoading = true;
+      if (!silent) {
+        _modsError = null;
+      }
+    });
 
-    final api = McDevApi(
-      cookie: cookieHeader,
-      category: modCategoryValue(_category),
-    );
+    final api = _createApi(cookieHeader, category);
     try {
       final mods = await api.fetchMods(onlyPriced: false, onlyPublished: false);
-      if (!mounted) {
-        return mods;
+      if (!mounted || request != _modsRequest) {
+        return [];
       }
       final availableIds = mods.map((mod) => mod.id).toSet();
       setState(() {
         _mods = mods;
-        _modsCategory = _category;
+        _modsCategory = category;
         _modsLoading = false;
         _modsError = mods.isEmpty ? '未获取到任何 Mod，请确认账号权限与类别。' : null;
         _selectedModIds = _selectedModIds.where(availableIds.contains).toSet();
@@ -617,7 +630,7 @@ class _IncomePageState extends State<IncomePage> {
       });
       return mods;
     } catch (error) {
-      if (mounted) {
+      if (mounted && request == _modsRequest) {
         setState(() {
           _modsLoading = false;
           _modsError = error.toString();
@@ -1155,10 +1168,17 @@ class _IncomePageState extends State<IncomePage> {
   }
 
   Future<void> _runQuery() async {
+    final request = ++_queryRequest;
     final range = _range;
+    final category = _category;
 
-    final cookieHeader = await LoginCookieHelper.buildCookieHeader();
-    if (cookieHeader.isEmpty) {
+    final cookieHeader = widget.apiFactory == null
+        ? await LoginCookieHelper.buildCookieHeader()
+        : '';
+    if (!mounted || request != _queryRequest) {
+      return;
+    }
+    if (cookieHeader.isEmpty && widget.apiFactory == null) {
       setState(() => _error = '请先到“设置”里登录。');
       return;
     }
@@ -1168,7 +1188,7 @@ class _IncomePageState extends State<IncomePage> {
     }
 
     final mods = await _ensureModsLoaded();
-    if (!mounted) {
+    if (!mounted || request != _queryRequest) {
       return;
     }
     if (mods.isEmpty) {
@@ -1229,10 +1249,7 @@ class _IncomePageState extends State<IncomePage> {
       _otherPricedMods = 0;
     });
 
-    final api = McDevApi(
-      cookie: cookieHeader,
-      category: modCategoryValue(_category),
-    );
+    final api = _createApi(cookieHeader, category);
 
     try {
       final isWide = MediaQuery.of(context).size.width >= 900;
@@ -1253,7 +1270,7 @@ class _IncomePageState extends State<IncomePage> {
       int refundOther = 0;
       int processed = 0;
       final modById = {for (final mod in targetMods) mod.id: mod};
-      final analysisCategory = _analysisCategory(_category);
+      final analysisCategory = _analysisCategory(category);
       var downloadById = <String, int>{};
       String? downloadErrorText;
       try {
@@ -1270,6 +1287,9 @@ class _IncomePageState extends State<IncomePage> {
           debugPrint('fetch downloads failed: $error');
         }
       }
+      if (!mounted || request != _queryRequest) {
+        return;
+      }
 
       for (var i = 0; i < targetMods.length; i += batchSize) {
         final batch = targetMods.sublist(
@@ -1284,7 +1304,7 @@ class _IncomePageState extends State<IncomePage> {
             ),
           ),
         );
-        if (!mounted) {
+        if (!mounted || request != _queryRequest) {
           return;
         }
         processed += results.length;
@@ -1346,7 +1366,7 @@ class _IncomePageState extends State<IncomePage> {
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) {
+      if (!mounted || request != _queryRequest) {
         return;
       }
       setState(() {
@@ -1361,5 +1381,59 @@ class _IncomePageState extends State<IncomePage> {
   @override
   Widget build(BuildContext context) {
     return buildIncomePageView(context);
+  }
+}
+
+class _PresetNameDialog extends StatefulWidget {
+  const _PresetNameDialog({required this.title, required this.initial});
+
+  final String title;
+  final String initial;
+
+  @override
+  State<_PresetNameDialog> createState() => _PresetNameDialogState();
+}
+
+class _PresetNameDialogState extends State<_PresetNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initial);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dialogButtonWidth = OreTokens.controlHeightMd * 3;
+    return OreAlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        decoration: const InputDecoration(
+          labelText: '预设名称',
+          border: OutlineInputBorder(),
+        ),
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          width: dialogButtonWidth,
+          child: const Text('取消'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          width: dialogButtonWidth,
+          child: const Text('确定'),
+        ),
+      ],
+    );
   }
 }

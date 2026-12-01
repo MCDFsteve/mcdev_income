@@ -106,11 +106,35 @@ String buildLeaderboardCsv(List<LeaderboardExportRow> rows) {
   return output.toString();
 }
 
-String _leaderboardCsvCell(Object? value) {
+final RegExp _csvPureNumberPattern = RegExp(r'^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$');
+
+bool _isCsvFormulaTrigger(int codeUnit) {
+  return codeUnit == 0x3D /* = */ ||
+      codeUnit == 0x2B /* + */ ||
+      codeUnit == 0x2D /* - */ ||
+      codeUnit == 0x40 /* @ */ ||
+      codeUnit == 0x09 /* \t */ ||
+      codeUnit == 0x0D /* \r */;
+}
+
+/// Formats a CSV cell and neutralizes spreadsheet formula injection by
+/// prefixing non-numeric strings starting with `=`, `+`, `-`, `@`, `\t`, or `\r`
+/// with a leading single quote (`'`).
+String formatSafeCsvCell(Object? value) {
   final text = switch (value) {
     null => '',
     Map() || List() => jsonEncode(value),
     _ => value.toString(),
   };
-  return '"${text.replaceAll('"', '""')}"';
+  final isPureNumeric =
+      (value is num && value.isFinite) || _csvPureNumberPattern.hasMatch(text);
+  final sanitized =
+      text.isNotEmpty &&
+          !isPureNumeric &&
+          _isCsvFormulaTrigger(text.codeUnitAt(0))
+      ? "'$text"
+      : text;
+  return '"${sanitized.replaceAll('"', '""')}"';
 }
+
+String _leaderboardCsvCell(Object? value) => formatSafeCsvCell(value);

@@ -1,6 +1,12 @@
 import 'package:flutter/foundation.dart';
 
-Future<void> init({String appFolderName = 'ConsMelt'}) async {}
+const int defaultMaxLogFileBytes = 5 * 1024 * 1024;
+
+Future<void> init({
+  String appFolderName = 'ConsMelt',
+  String? logDirectory,
+  int maxFileBytes = defaultMaxLogFileBytes,
+}) async {}
 
 String? get logFilePath => null;
 
@@ -16,3 +22,8 @@ void flutterError(FlutterErrorDetails details) {
   debugPrint('FLUTTER ${details.exceptionAsString()}');
   FlutterError.presentError(details);
 }
+
+Future<void> flush() async {}
+
+@visibleForTesting
+Future<void> resetForTesting() async {}

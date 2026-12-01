@@ -1,11 +1,103 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'development_storage.dart';
 import 'download_io.dart';
 import 'platform/host_files_io.dart';
+
+const int defaultMaxArchiveEntries = 250000;
+const int defaultMaxArchiveFileBytes = 4 * 1024 * 1024 * 1024;
+const int defaultMaxArchiveTotalBytes = 24 * 1024 * 1024 * 1024;
+
+const int modMaxArchiveEntries = 20000;
+const int modMaxArchiveFileBytes = 512 * 1024 * 1024;
+const int modMaxArchiveTotalBytes = 2 * 1024 * 1024 * 1024;
+
+class _BoundedOutputStream extends OutputStream {
+  _BoundedOutputStream(
+    this._inner, {
+    required this.maxFileBytes,
+    required this.maxTotalBytes,
+    required int Function() getTotalWritten,
+    required void Function(int) addTotalWritten,
+    this.control,
+  }) : _getTotalWritten = getTotalWritten,
+       _addTotalWritten = addTotalWritten,
+       super(byteOrder: _inner.byteOrder);
+
+  final OutputStream _inner;
+  final int maxFileBytes;
+  final int maxTotalBytes;
+  final int Function() _getTotalWritten;
+  final void Function(int) _addTotalWritten;
+  final DownloadControl? control;
+  int _fileWritten = 0;
+
+  void _consume(int count) {
+    if (count <= 0) return;
+    control?.check();
+    if (count > maxFileBytes - _fileWritten) {
+      throw const DevelopmentStorageException('归档包含超大单文件，未安装。');
+    }
+    if (count > maxTotalBytes - _getTotalWritten()) {
+      throw const DevelopmentStorageException('归档解压后总大小超出限制，未安装。');
+    }
+    _fileWritten += count;
+    _addTotalWritten(count);
+  }
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  bool get isOpen => _inner.isOpen;
+
+  @override
+  void open() => _inner.open();
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  void closeSync() => _inner.closeSync();
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  void flush() => _inner.flush();
+
+  @override
+  void writeByte(int value) {
+    _consume(1);
+    _inner.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    final count = length ?? bytes.length;
+    _consume(count);
+    _inner.writeBytes(bytes, length: count);
+  }
+
+  @override
+  void writeStream(InputStream stream) {
+    var remaining = stream.length;
+    const chunkSize = 64 * 1024;
+    while (remaining > 0) {
+      final step = remaining > chunkSize ? chunkSize : remaining;
+      final chunk = stream.readBytes(step).toUint8List();
+      writeBytes(chunk);
+      remaining -= step;
+    }
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _inner.subset(start, end);
+}
 
 String safeArchivePath(String name) {
   final value = name.replaceAll('\\', '/');
@@ -37,52 +129,133 @@ Future<void> extractZipSafe(
   DownloadControl? control,
   String? sourceRoot,
   void Function(StorageMigrationProgress)? onProgress,
+  int maxEntries = defaultMaxArchiveEntries,
+  int maxFileBytes = defaultMaxArchiveFileBytes,
+  int maxTotalBytes = defaultMaxArchiveTotalBytes,
 }) async {
+  if (maxEntries <= 0 || maxFileBytes < 0 || maxTotalBytes < 0) {
+    throw ArgumentError('归档限制参数无效。');
+  }
+  if (archive.length > maxEntries) {
+    throw const DevelopmentStorageException('归档包含过多文件条目，未安装。');
+  }
   final seen = <String>{};
+  var declaredTotal = 0;
   // Validate every entry before any write, including case-insensitive macOS conflicts.
   for (final entry in archive) {
     final relative = safeArchivePath(entry.name);
     if (entry.isSymbolicLink || !seen.add(relative.toLowerCase())) {
       throw const DevelopmentStorageException('归档包含链接或重复路径，未安装。');
     }
+    if (entry.isFile) {
+      final declaredSize = entry.size;
+      if (declaredSize < 0 || declaredSize > maxFileBytes) {
+        throw const DevelopmentStorageException('归档包含超大单文件，未安装。');
+      }
+      if (declaredTotal > maxTotalBytes - declaredSize) {
+        throw const DevelopmentStorageException('归档解压后总大小超出限制，未安装。');
+      }
+      declaredTotal += declaredSize;
+    }
   }
   target = nativeFileSystemPath(target);
   final prefix = sourceRoot == null ? null : '${safeArchivePath(sourceRoot)}/';
+  final targetExisted = await Directory(target).exists();
+  final createdFiles = <String>[];
+  final createdDirs = <String>[];
+
+  Future<void> ensureDir(String dirPath) async {
+    if (!targetExisted) {
+      await Directory(dirPath).create(recursive: true);
+      return;
+    }
+    final missing = <String>[];
+    var current = p.normalize(dirPath);
+    while (!await Directory(current).exists()) {
+      missing.add(current);
+      final parent = p.dirname(current);
+      if (parent == current) break;
+      current = parent;
+    }
+    for (final dir in missing.reversed) {
+      await Directory(dir).create();
+      createdDirs.add(dir);
+    }
+  }
+
   await Directory(target).create(recursive: true);
   var completed = 0;
-  for (final entry in archive) {
-    control?.check();
-    var relative = safeArchivePath(entry.name);
-    if (prefix != null) {
-      if (!relative.startsWith(prefix)) continue;
-      relative = relative.substring(prefix.length);
-      if (relative.isEmpty) continue;
-    }
-    final out = p.join(target, relative);
-    if (!p.isWithin(p.normalize(target), p.normalize(out))) {
-      throw const DevelopmentStorageException('归档路径不合法。');
-    }
-    if (entry.isFile) {
-      await File(out).parent.create(recursive: true);
-      final stream = OutputFileStream(out);
-      try {
-        entry.writeContent(stream);
-      } finally {
-        await stream.close();
+  var totalWritten = 0;
+  try {
+    for (final entry in archive) {
+      control?.check();
+      var relative = safeArchivePath(entry.name);
+      if (prefix != null) {
+        if (!relative.startsWith(prefix)) continue;
+        relative = relative.substring(prefix.length);
+        if (relative.isEmpty) continue;
       }
+      final out = p.join(target, relative);
+      if (!p.isWithin(p.normalize(target), p.normalize(out))) {
+        throw const DevelopmentStorageException('归档路径不合法。');
+      }
+      if (entry.isFile) {
+        await ensureDir(File(out).parent.path);
+        createdFiles.add(out);
+        final fileStream = OutputFileStream(out);
+        final bounded = _BoundedOutputStream(
+          fileStream,
+          maxFileBytes: maxFileBytes,
+          maxTotalBytes: maxTotalBytes,
+          getTotalWritten: () => totalWritten,
+          addTotalWritten: (delta) => totalWritten += delta,
+          control: control,
+        );
+        try {
+          entry.writeContent(bounded);
+        } finally {
+          await fileStream.close();
+        }
+      } else {
+        await ensureDir(out);
+      }
+      completed++;
+      if (completed % 100 == 0 || completed == archive.length) {
+        onProgress?.call(
+          StorageMigrationProgress(
+            '解压游戏包',
+            completed: completed,
+            total: archive.length,
+          ),
+        );
+      }
+    }
+  } catch (_) {
+    if (!targetExisted) {
+      await deleteTreeIfExists(target);
     } else {
-      await Directory(out).create(recursive: true);
+      for (final filePath in createdFiles.reversed) {
+        final file = File(filePath);
+        if (await file.exists()) {
+          try {
+            await file.delete();
+          } on FileSystemException {
+            // Best-effort cleanup of partially extracted files.
+          }
+        }
+      }
+      for (final dirPath in createdDirs.reversed) {
+        final dir = Directory(dirPath);
+        if (await dir.exists()) {
+          try {
+            await dir.delete();
+          } on FileSystemException {
+            // Keep directories that still contain pre-existing files.
+          }
+        }
+      }
     }
-    completed++;
-    if (completed % 100 == 0 || completed == archive.length) {
-      onProgress?.call(
-        StorageMigrationProgress(
-          '解压游戏包',
-          completed: completed,
-          total: archive.length,
-        ),
-      );
-    }
+    rethrow;
   }
 }
 
@@ -93,6 +266,9 @@ Future<void> extractGameZipSafe(
   String target, {
   DownloadControl? control,
   void Function(StorageMigrationProgress)? onProgress,
+  int maxEntries = defaultMaxArchiveEntries,
+  int maxFileBytes = defaultMaxArchiveFileBytes,
+  int maxTotalBytes = defaultMaxArchiveTotalBytes,
 }) async {
   final candidates = [
     for (final entry in archive)
@@ -111,6 +287,9 @@ Future<void> extractGameZipSafe(
     sourceRoot: candidates.single == '.' ? null : candidates.single,
     control: control,
     onProgress: onProgress,
+    maxEntries: maxEntries,
+    maxFileBytes: maxFileBytes,
+    maxTotalBytes: maxTotalBytes,
   );
 }
 

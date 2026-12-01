@@ -17,12 +17,18 @@ class _MailboxButtonState extends State<MailboxButton>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LoginCookieHelper.sessionRevision.addListener(_onSessionChanged);
     _refresh();
     _timer = Timer.periodic(const Duration(minutes: 2), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _refresh();
       }
     });
+  }
+
+  void _onSessionChanged() {
+    if (!mounted) return;
+    _refresh();
   }
 
   @override
@@ -39,6 +45,7 @@ class _MailboxButtonState extends State<MailboxButton>
   @override
   void dispose() {
     _timer?.cancel();
+    LoginCookieHelper.sessionRevision.removeListener(_onSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

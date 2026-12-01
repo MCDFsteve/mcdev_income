@@ -2,21 +2,33 @@ part of '../core.dart';
 
 class McDevApi {
   McDevApi({required this.cookie, required this.category, http.Client? client})
-    : _client = client ?? http.Client();
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
   final String cookie;
   final String category;
   final http.Client _client;
+  final bool _ownsClient;
   final Random _random = Random();
   static const int _refundStatusPending = 309;
   static const int _refundStatusDone = 310;
+  static final RegExp _pathSegmentPattern = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+  static String _validatePathSegment(String value, String name) {
+    if (!_pathSegmentPattern.hasMatch(value)) {
+      throw ArgumentError.value(value, name, '包含非法路径字符');
+    }
+    return value;
+  }
 
   void _logRefund(String message) {
     CoreRuntime.log('[refund] $message');
   }
 
   void close() {
-    _client.close();
+    if (_ownsClient) {
+      _client.close();
+    }
   }
 
   bool _isPublishedStatus(String? status, dynamic weakOffline) {
@@ -94,6 +106,7 @@ class McDevApi {
     bool onlyPriced = true,
     bool onlyPublished = false,
   }) async {
+    final safeCategory = _validatePathSegment(category, 'category');
     const span = 50;
     var start = 0;
     int? count;
@@ -102,7 +115,7 @@ class McDevApi {
     while (true) {
       final uri = Uri.https(
         'mc-launcher.webapp.163.com',
-        '/items/categories/$category/',
+        '/items/categories/$safeCategory/',
         {
           'is_third_party': 'false',
           'start': start.toString(),
@@ -187,6 +200,10 @@ class McDevApi {
     String? keyword,
     String? status,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
     final params = <String, String>{
       'is_third_party': 'false',
       'start': start.toString(),
@@ -200,7 +217,7 @@ class McDevApi {
     final payload = await _getJson(
       Uri.https(
         'mc-launcher.webapp.163.com',
-        '/items/categories/$resourceCategory/',
+        '/items/categories/$safeCategory/',
         params,
       ),
     );
@@ -262,9 +279,14 @@ class McDevApi {
     required String resourceCategory,
     required String itemId,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = _validatePathSegment(itemId, 'itemId');
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      '/items/categories/$resourceCategory/$itemId',
+      '/items/categories/$safeCategory/$safeItemId',
     );
     final payload = await _getJson(uri);
     final data = payload['data'];
@@ -278,8 +300,8 @@ class McDevApi {
       detail = data.map((key, value) => MapEntry(key.toString(), value));
     }
     if (detail != null) {
-      detail.putIfAbsent('item_id', () => itemId);
-      final item = ResourceItem.fromJson(resourceCategory, detail);
+      detail.putIfAbsent('item_id', () => safeItemId);
+      final item = ResourceItem.fromJson(safeCategory, detail);
       if (item.id.isNotEmpty) {
         return item;
       }
@@ -292,11 +314,18 @@ class McDevApi {
     required Map<String, dynamic> payload,
     String? itemId,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = itemId == null || itemId.isEmpty
+        ? null
+        : _validatePathSegment(itemId, 'itemId');
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      itemId == null || itemId.isEmpty
-          ? '/items/categories/$resourceCategory/upload'
-          : '/items/categories/$resourceCategory/$itemId/update',
+      safeItemId == null
+          ? '/items/categories/$safeCategory/upload'
+          : '/items/categories/$safeCategory/$safeItemId/update',
     );
     return _postJson(uri, payload);
   }
@@ -307,9 +336,15 @@ class McDevApi {
     required String action,
     Map<String, dynamic>? payload,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = _validatePathSegment(itemId, 'itemId');
+    final safeAction = _validatePathSegment(action, 'action');
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      '/items/categories/$resourceCategory/$itemId/$action',
+      '/items/categories/$safeCategory/$safeItemId/$safeAction',
     );
     return _putJson(uri, payload ?? const {});
   }
@@ -318,9 +353,14 @@ class McDevApi {
     required String resourceCategory,
     required String itemId,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = _validatePathSegment(itemId, 'itemId');
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      '/items/categories/$resourceCategory/$itemId',
+      '/items/categories/$safeCategory/$safeItemId',
     );
     return _deleteJson(uri);
   }
@@ -329,10 +369,15 @@ class McDevApi {
     required String resourceCategory,
     required String itemId,
   }) async {
+    final safeCategory = _validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = _validatePathSegment(itemId, 'itemId');
     final payload = await _getJson(
       Uri.https(
         'mc-launcher.webapp.163.com',
-        '/items/categories/$resourceCategory/$itemId/feedback',
+        '/items/categories/$safeCategory/$safeItemId/feedback',
       ),
     );
     final data = payload['data'];
@@ -573,11 +618,13 @@ class McDevApi {
   }
 
   Future<IncomeSummary> fetchIncome(ModItem mod, IncomeDateRange range) async {
+    final safeCategory = _validatePathSegment(category, 'category');
+    final safeItemId = _validatePathSegment(mod.id, 'itemId');
     final beginUtc = _startOfDay(range.start).toUtc().toIso8601String();
     final endUtc = _endOfDay(range.end).toUtc().toIso8601String();
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      '/items/categories/$category/${mod.id}/incomes/',
+      '/items/categories/$safeCategory/$safeItemId/incomes/',
       {'begin_time': beginUtc, 'end_time': endUtc},
     );
 
@@ -682,11 +729,13 @@ class McDevApi {
     IncomeDateRange range,
     int refundStatus,
   ) async {
+    final safeCategory = _validatePathSegment(category, 'category');
+    final safeItemId = _validatePathSegment(mod.id, 'itemId');
     final beginUtc = _startOfDay(range.start).toUtc().toIso8601String();
     final endUtc = _endOfDay(range.end).toUtc().toIso8601String();
     final uri = Uri.https(
       'mc-launcher.webapp.163.com',
-      '/items/categories/$category/${mod.id}/incomes/',
+      '/items/categories/$safeCategory/$safeItemId/incomes/',
       {
         'begin_time': beginUtc,
         'end_time': endUtc,
@@ -713,6 +762,17 @@ class McDevApi {
     return count;
   }
 
+  bool _isRetryableIncomeError(Object error) {
+    if (error is TimeoutException || error is http.ClientException) {
+      return true;
+    }
+    if (error is McDevException) {
+      final statusCode = error.statusCode;
+      return statusCode != null && statusCode >= 500;
+    }
+    return false;
+  }
+
   Future<IncomeSummary> fetchIncomeWithRetry(
     ModItem mod,
     IncomeDateRange range,
@@ -724,6 +784,9 @@ class McDevApi {
       try {
         return await fetchIncome(mod, range);
       } catch (error) {
+        if (!_isRetryableIncomeError(error)) {
+          rethrow;
+        }
         lastError = error;
         if (attempt >= maxRetries) {
           break;

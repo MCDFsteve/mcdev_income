@@ -42,7 +42,6 @@ PreferredSizeWidget buildOreAppBar(
     );
   }
   final ore = OreTheme.of(context);
-  final colors = ore.colors;
   final palette = _fixedBarPalette();
   final textStyle = ore.typography.choiceTitle.copyWith(color: Colors.white);
   final borderWidth = ore.borderWidth;

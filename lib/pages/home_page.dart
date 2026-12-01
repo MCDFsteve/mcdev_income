@@ -34,6 +34,7 @@ class _HomePageState extends State<HomePage> {
   LeaderboardPage? _ranking;
   bool _exportingRanks = false;
   String? _exportProgress;
+  int _overviewRequest = 0;
   int _rankStart = 0, _rankRequest = 0;
   final _rankHeader = GlobalKey();
   final _scroll = ScrollController();
@@ -55,7 +56,15 @@ class _HomePageState extends State<HomePage> {
 
   void _onSessionChanged() {
     if (!mounted) return;
-    _canAdvancedRanks = null;
+    setState(() {
+      _stats = null;
+      _updatedAt = null;
+      _error = null;
+      _canAdvancedRanks = null;
+      _ranking = null;
+      _rankError = null;
+      _rankStart = 0;
+    });
     _loadOverview();
     _loadRanking();
   }
@@ -68,6 +77,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadOverview() async {
+    final request = ++_overviewRequest;
     setState(() {
       _loading = true;
       _error = null;
@@ -75,17 +85,22 @@ class _HomePageState extends State<HomePage> {
     McDevApi? api;
     try {
       api = await _openApi();
+      if (!mounted || request != _overviewRequest) return;
       final stats = await api.fetchOverview();
-      if (!mounted) return;
+      if (!mounted || request != _overviewRequest) return;
       setState(() {
         _stats = stats;
         _updatedAt = DateTime.now();
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted && request == _overviewRequest) {
+        setState(() => _error = error.toString());
+      }
     } finally {
       api?.close();
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _overviewRequest) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -98,6 +113,7 @@ class _HomePageState extends State<HomePage> {
     McDevApi? api;
     try {
       api = await _openApi();
+      if (!mounted || request != _rankRequest) return;
       if (_canAdvancedRanks == null) {
         final profile = await api.fetchDeveloperProfile();
         if (!mounted || request != _rankRequest) return;

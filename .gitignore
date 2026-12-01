@@ -37,6 +37,7 @@ migrate_working_dir/
 .env
 .env.*
 *.har
+.playwright/
 tools/har/
 tools/output/
 

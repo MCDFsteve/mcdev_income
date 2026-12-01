@@ -19,6 +19,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  final _pagesKey = GlobalKey();
   int _index = 0;
   bool _resourceCenterVisited = false;
   bool _developmentSupported = false;
@@ -249,82 +250,78 @@ class _HomeShellState extends State<HomeShell> {
       buttonWidth: isWide ? null : mobileButtonWidth,
     );
 
-    if (isWide) {
-      return Scaffold(
-        appBar: buildOreAppBar(
-          context,
-          title: _titles[_index],
-          actions: [MailboxButton(refreshToken: _index)],
-        ),
-        body: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: double.infinity,
-              child: OreSurface(
-                color: navPalette.background,
-                borderColor: navPalette.border,
-                highlightColor: navPalette.highlight,
-                shadowColor: navPalette.shadow,
-                borderWidth: ore.borderWidth,
-                depth: ore.borderWidth * 2,
-                highlightDepth: ore.borderWidth,
-                shadowDepth: ore.borderWidth * 2,
-                padding: EdgeInsets.zero,
-                child: OreChoiceButtons(
-                  items: navItems,
-                  selectedIndex: _index,
-                  onChanged: _select,
-                  dock: OreChoiceDock.left,
-                  buttonWidth: railButtonWidth,
-                  fullWidth: true,
-                ),
-              ),
-            ),
-            Expanded(
-              child: IndexedStack(index: _index, children: _pages),
-            ),
-          ],
-        ),
-      );
-    }
+    final pages = IndexedStack(key: _pagesKey, index: _index, children: _pages);
 
     return Scaffold(
       appBar: buildOreAppBar(
         context,
         title: _titles[_index],
-        actions: [MailboxButton(refreshToken: _index)],
+        actions: const [MailboxButton()],
       ),
-      body: IndexedStack(index: _index, children: _pages),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: !_canShowNavLabels(context, navEntries, mobileButtonWidth)
-            ? ColoredBox(
-                color: navPalette.background,
-                child: Row(
-                  children: [
-                    for (var i = 0; i < navEntries.length; i++)
-                      Expanded(
-                        child: OreIconButton(
-                          icon: OrePixelIcon(icon: navEntries[i].$1, size: 20),
-                          tooltip: navEntries[i].$2,
-                          color: i == _index
-                              ? ore.colors.success
-                              : ore.colors.textPrimary,
-                          onPressed: () => _select(i),
-                        ),
-                      ),
-                  ],
+      body: isWide
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  height: double.infinity,
+                  child: OreSurface(
+                    color: navPalette.background,
+                    borderColor: navPalette.border,
+                    highlightColor: navPalette.highlight,
+                    shadowColor: navPalette.shadow,
+                    borderWidth: ore.borderWidth,
+                    depth: ore.borderWidth * 2,
+                    highlightDepth: ore.borderWidth,
+                    shadowDepth: ore.borderWidth * 2,
+                    padding: EdgeInsets.zero,
+                    child: OreChoiceButtons(
+                      items: navItems,
+                      selectedIndex: _index,
+                      onChanged: _select,
+                      dock: OreChoiceDock.left,
+                      buttonWidth: railButtonWidth,
+                      fullWidth: true,
+                    ),
+                  ),
                 ),
-              )
-            : OreChoiceButtons(
-                items: navItems,
-                selectedIndex: _index,
-                onChanged: _select,
-                dock: OreChoiceDock.bottom,
-                buttonWidth: mobileButtonWidth,
-              ),
-      ),
+                Expanded(child: pages),
+              ],
+            )
+          : pages,
+      bottomNavigationBar: isWide
+          ? null
+          : SafeArea(
+              top: false,
+              child: !_canShowNavLabels(context, navEntries, mobileButtonWidth)
+                  ? ColoredBox(
+                      color: navPalette.background,
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < navEntries.length; i++)
+                            Expanded(
+                              child: OreIconButton(
+                                icon: OrePixelIcon(
+                                  icon: navEntries[i].$1,
+                                  size: 20,
+                                ),
+                                tooltip: navEntries[i].$2,
+                                color: i == _index
+                                    ? ore.colors.success
+                                    : ore.colors.textPrimary,
+                                onPressed: () => _select(i),
+                              ),
+                            ),
+                        ],
+                      ),
+                    )
+                  : OreChoiceButtons(
+                      items: navItems,
+                      selectedIndex: _index,
+                      onChanged: _select,
+                      dock: OreChoiceDock.bottom,
+                      buttonWidth: mobileButtonWidth,
+                    ),
+            ),
     );
   }
 }

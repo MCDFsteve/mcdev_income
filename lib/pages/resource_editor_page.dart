@@ -70,6 +70,7 @@ class _ResourceEditorPageState extends State<ResourceEditorPage> {
       final cookie = widget.apiFactory == null
           ? await LoginCookieHelper.buildCookieHeader()
           : '';
+      if (!mounted) return;
       if (widget.apiFactory == null && cookie.isEmpty) {
         throw StateError('请先在设置中登录');
       }
@@ -79,17 +80,22 @@ class _ResourceEditorPageState extends State<ResourceEditorPage> {
       _api?.close();
       _api = api;
       final options = await api.fetchResourceOptions();
+      if (!mounted) return;
       final profile = await api.fetchDeveloperProfile();
+      if (!mounted) return;
       final priceSettings = await api.fetchPlatformSettings(
         'item_price_setting',
       );
+      if (!mounted) return;
       final detail = _id == null
           ? null
           : await api.fetchResourceDetail(
               resourceCategory: widget.category.value,
               itemId: _id!,
             );
+      if (!mounted) return;
       final session = await LoginCookieHelper.readLoginSession();
+      if (!mounted) return;
       final localKey =
           'resource_draft_v1:${session?.email ?? 'test'}:${widget.category.value}:${_id ?? 'new'}';
       final prefs = await AppPreferences.getInstance();
@@ -305,7 +311,7 @@ class _ResourceEditorPageState extends State<ResourceEditorPage> {
     errors.addAll(_priceSettings?.validate(_draft) ?? []);
     if (errors.isNotEmpty) {
       setState(() => _error = errors.join('\n'));
-      _scroll.jumpTo(0);
+      if (_scroll.hasClients) _scroll.jumpTo(0);
       return;
     }
     setState(() {

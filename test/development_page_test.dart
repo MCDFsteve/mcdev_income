@@ -29,11 +29,13 @@ class SetupStorage extends NativeDevelopmentStorage {
 }
 
 Future<void> settlePage(WidgetTester tester) async {
-  // Real disk I/O must run outside the widget binding's fake async clock.
+  // Real disk I/O must run outside the widget binding's fake async clock,
+  // while advancing the fake clock flushes zero-duration timers created by
+  // dart:io subprocesses (e.g. chmod in withFileLock) started from tap handlers.
   await tester.runAsync(() async {
     for (var i = 0; i < 100; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
       if (find.text('正在读取开发环境…').evaluate().isEmpty &&
           (find.byType(DevelopmentEnvironmentPanel).evaluate().isEmpty ||
               find.text('本地项目').evaluate().isNotEmpty)) {
@@ -86,6 +88,19 @@ void main() {
       await openPage(tester);
       expect(storage.initializations, 1);
       expect(find.text('创建此目录'), findsNothing);
+      final environmentScroll = find
+          .descendant(
+            of: find.byKey(const PageStorageKey('development-environment')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('浏览可下载版本'),
+        200,
+        scrollable: environmentScroll,
+      );
+      await tester.ensureVisible(find.text('浏览可下载版本'));
+      await tester.pumpAndSettle();
       expect(find.text('游戏版本'), findsOneWidget);
       expect(find.text('浏览可下载版本').hitTestable(), findsOneWidget);
       expect(find.text('导入项目文件夹').hitTestable(), findsOneWidget);

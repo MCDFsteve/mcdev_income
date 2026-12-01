@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -26,9 +27,21 @@ Future<File> _asset(
     throw const DevelopmentStorageException('渲染龙适配资源校验失败，未应用。');
   }
   await file.parent.create(recursive: true);
-  final temporary = File('${file.path}.tmp');
-  await temporary.writeAsBytes(bytes, flush: true);
-  await temporary.rename(file.path);
+  final temporary = File(
+    '${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}',
+  );
+  try {
+    await temporary.writeAsBytes(bytes, flush: true);
+    await temporary.rename(file.path);
+  } finally {
+    if (await temporary.exists()) {
+      try {
+        await temporary.delete();
+      } on FileSystemException {
+        // Already renamed or removed.
+      }
+    }
+  }
   return file;
 }
 
@@ -176,7 +189,19 @@ Future<void> prepareWineMetalPrefix(String runtime, String prefix) async {
     return;
   }
   await target.parent.create(recursive: true);
-  final temp = File('${target.path}.mcdev-tmp');
-  await source.copy(temp.path);
-  await temp.rename(target.path);
+  final temp = File(
+    '${target.path}.mcdev-tmp-$pid-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}',
+  );
+  try {
+    await source.copy(temp.path);
+    await temp.rename(target.path);
+  } finally {
+    if (await temp.exists()) {
+      try {
+        await temp.delete();
+      } on FileSystemException {
+        // Already renamed or removed.
+      }
+    }
+  }
 }

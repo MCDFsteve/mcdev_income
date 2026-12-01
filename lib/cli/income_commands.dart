@@ -178,7 +178,7 @@ extension _IncomeCommands on McdevCli {
       final file = File(str('csv')!);
       await file.parent.create(recursive: true);
       await file.writeAsString(
-        '\ufeff${keys.map(csvCell).join(',')}\r\n${rows.map((r) => keys.map((k) => csvCell(r[k])).join(',')).join('\r\n')}\r\n',
+        '\ufeff${keys.map(formatSafeCsvCell).join(',')}\r\n${rows.map((r) => keys.map((k) => formatSafeCsvCell(r[k])).join(',')).join('\r\n')}\r\n',
         flush: true,
       );
     }

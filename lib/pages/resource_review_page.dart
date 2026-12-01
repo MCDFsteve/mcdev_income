@@ -54,6 +54,7 @@ class _ResourceReviewPageState extends State<ResourceReviewPage> {
       final cookie = widget.apiFactory == null
           ? await LoginCookieHelper.buildCookieHeader()
           : '';
+      if (!mounted) return;
       if (cookie.isEmpty && widget.apiFactory == null) throw StateError('请先登录');
       _api?.close();
       final api =
@@ -64,10 +65,12 @@ class _ResourceReviewPageState extends State<ResourceReviewPage> {
         resourceCategory: widget.item.category,
         itemId: widget.item.id,
       );
+      if (!mounted) return;
       final feedback = await api.fetchResourceFeedbacks(
         resourceCategory: widget.item.category,
         itemId: widget.item.id,
       );
+      if (!mounted) return;
       final profile = await api.fetchDeveloperProfile();
       if (mounted) {
         setState(() {
@@ -165,7 +168,7 @@ class _ResourceReviewPageState extends State<ResourceReviewPage> {
     if (_submitting || _api == null || !_canSubmit) return;
     if (_notes.text.trim().length > 500) {
       setState(() => _error = '审核备注不能超过 500 字');
-      _scroll.jumpTo(0);
+      if (_scroll.hasClients) _scroll.jumpTo(0);
       return;
     }
     if (!await _confirm(

@@ -18,6 +18,14 @@ const _errorNoSuchLogonSession = 1312;
 const _cryptProtectUiForbidden = 0x1;
 const _chunkByteLimit = 2048;
 const _chunkManifestKey = '__mcdev_chunks__';
+const _chunkGenerationKey = 'gen';
+
+/// Low-level Windows Credential Manager transport (injectable for testing).
+abstract interface class WindowsCredentialBackend {
+  Uint8List? readRaw(String targetName);
+  void writeRaw(String targetName, Uint8List bytes);
+  void deleteRaw(String targetName);
+}
 
 final class _FileTime extends Struct {
   @Uint32()
@@ -147,19 +155,36 @@ class WindowsSecretStore implements SecretStore {
     required this.directory,
     required this.scope,
     required this.lockPath,
-  });
+    WindowsCredentialBackend? credentialBackend,
+  }) : _credentialBackend = credentialBackend;
 
   final String directory;
   final String scope;
   final String lockPath;
+  final WindowsCredentialBackend? _credentialBackend;
 
+  static final Random _random = Random.secure();
   static _WinSecurityBindings? _cachedBindings;
   static _WinSecurityBindings get _bindings =>
       _cachedBindings ??= _WinSecurityBindings();
 
   File get _dpapiFile => File('$directory/session.dpapi');
   String _target(String key) => 'mcdev_income:$scope:$key';
-  String _chunkTarget(String key, int index) => '${_target(key)}#$index';
+  String _chunkTarget(String key, int index, {String? generation}) =>
+      generation == null || generation.isEmpty
+      ? '${_target(key)}#$index'
+      : '${_target(key)}#$generation#$index';
+
+  String _nextGeneration(String? previousGeneration) {
+    while (true) {
+      final high = _random.nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
+      final low = _random.nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
+      final candidate = '$high$low';
+      if (candidate != previousGeneration) {
+        return candidate;
+      }
+    }
+  }
 
   @override
   Future<String?> read(String key) => withFileLock(lockPath, () async {
@@ -196,13 +221,15 @@ class WindowsSecretStore implements SecretStore {
   String? _readCredManager(String key) {
     final raw = _readRaw(_target(key));
     if (raw == null) return null;
-    final chunkCount = _parseChunkCount(raw);
-    if (chunkCount == null) {
+    final manifest = _parseChunkManifest(raw);
+    if (manifest == null) {
       return utf8.decode(raw);
     }
     final builder = BytesBuilder(copy: false);
-    for (var i = 0; i < chunkCount; i++) {
-      final chunk = _readRaw(_chunkTarget(key, i));
+    for (var i = 0; i < manifest.count; i++) {
+      final chunk = _readRaw(
+        _chunkTarget(key, i, generation: manifest.generation),
+      );
       if (chunk == null) return null;
       builder.add(chunk);
     }
@@ -212,53 +239,97 @@ class WindowsSecretStore implements SecretStore {
   void _writeCredManager(String key, String value) {
     final bytes = Uint8List.fromList(utf8.encode(value));
     final previousRaw = _readRaw(_target(key));
-    final previousChunks = previousRaw == null
-        ? 0
-        : (_parseChunkCount(previousRaw) ?? 0);
+    final previousManifest = previousRaw == null
+        ? null
+        : _parseChunkManifest(previousRaw);
 
     if (bytes.length <= _chunkByteLimit) {
       _writeRaw(_target(key), bytes);
-      for (var i = 0; i < previousChunks; i++) {
-        _deleteRaw(_chunkTarget(key, i));
+      if (previousManifest != null) {
+        _deleteChunksBestEffort(
+          key,
+          previousManifest.count,
+          generation: previousManifest.generation,
+        );
       }
       return;
     }
 
     final chunkCount = (bytes.length + _chunkByteLimit - 1) ~/ _chunkByteLimit;
-    for (var i = 0; i < chunkCount; i++) {
-      final start = i * _chunkByteLimit;
-      final end = start + _chunkByteLimit > bytes.length
-          ? bytes.length
-          : start + _chunkByteLimit;
-      _writeRaw(
-        _chunkTarget(key, i),
-        Uint8List.sublistView(bytes, start, end),
+    final newGeneration = _nextGeneration(previousManifest?.generation);
+    var writtenChunks = 0;
+    try {
+      for (var i = 0; i < chunkCount; i++) {
+        final start = i * _chunkByteLimit;
+        final end = start + _chunkByteLimit > bytes.length
+            ? bytes.length
+            : start + _chunkByteLimit;
+        _writeRaw(
+          _chunkTarget(key, i, generation: newGeneration),
+          Uint8List.sublistView(bytes, start, end),
+        );
+        writtenChunks++;
+      }
+      final manifest = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            _chunkManifestKey: chunkCount,
+            _chunkGenerationKey: newGeneration,
+          }),
+        ),
       );
+      _writeRaw(_target(key), manifest);
+    } catch (_) {
+      // Roll back partially written new-generation chunks while keeping the
+      // previously committed manifest and its chunks completely intact.
+      _deleteChunksBestEffort(key, writtenChunks, generation: newGeneration);
+      rethrow;
     }
-    final manifest = Uint8List.fromList(
-      utf8.encode(jsonEncode({_chunkManifestKey: chunkCount})),
-    );
-    _writeRaw(_target(key), manifest);
-    for (var i = chunkCount; i < previousChunks; i++) {
-      _deleteRaw(_chunkTarget(key, i));
+
+    if (previousManifest != null) {
+      _deleteChunksBestEffort(
+        key,
+        previousManifest.count,
+        generation: previousManifest.generation,
+      );
     }
   }
 
   void _deleteCredManager(String key) {
     final raw = _readRaw(_target(key));
-    final chunkCount = raw == null ? 0 : (_parseChunkCount(raw) ?? 0);
-    for (var i = 0; i < chunkCount; i++) {
-      _deleteRaw(_chunkTarget(key, i));
-    }
+    final manifest = raw == null ? null : _parseChunkManifest(raw);
     _deleteRaw(_target(key));
+    if (manifest != null) {
+      for (var i = 0; i < manifest.count; i++) {
+        _deleteRaw(_chunkTarget(key, i, generation: manifest.generation));
+      }
+    }
   }
 
-  int? _parseChunkCount(Uint8List bytes) {
+  void _deleteChunksBestEffort(String key, int count, {String? generation}) {
+    for (var i = 0; i < count; i++) {
+      try {
+        _deleteRaw(_chunkTarget(key, i, generation: generation));
+      } catch (_) {
+        // Best-effort cleanup of stale or rolled-back chunks.
+      }
+    }
+  }
+
+  ({int count, String? generation})? _parseChunkManifest(Uint8List bytes) {
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
-      if (decoded is Map && decoded.length == 1) {
-        final count = decoded[_chunkManifestKey];
-        if (count is int && count > 0) return count;
+      if (decoded is! Map) return null;
+      final count = decoded[_chunkManifestKey];
+      if (count is! int || count <= 0) return null;
+      if (decoded.length == 1) {
+        return (count: count, generation: null);
+      }
+      if (decoded.length == 2 && decoded.containsKey(_chunkGenerationKey)) {
+        final generation = decoded[_chunkGenerationKey];
+        if (generation is String && generation.isNotEmpty) {
+          return (count: count, generation: generation);
+        }
       }
     } catch (_) {
       return null;
@@ -267,6 +338,8 @@ class WindowsSecretStore implements SecretStore {
   }
 
   Uint8List? _readRaw(String targetName) {
+    final backend = _credentialBackend;
+    if (backend != null) return backend.readRaw(targetName);
     final bindings = _bindings;
     final targetPtr = targetName.toNativeUtf16();
     final outPtr = calloc<Pointer<_CredentialW>>();
@@ -297,6 +370,11 @@ class WindowsSecretStore implements SecretStore {
   }
 
   void _writeRaw(String targetName, Uint8List bytes) {
+    final backend = _credentialBackend;
+    if (backend != null) {
+      backend.writeRaw(targetName, bytes);
+      return;
+    }
     final bindings = _bindings;
     final targetPtr = targetName.toNativeUtf16();
     final userPtr = 'mcdev_income'.toNativeUtf16();
@@ -341,6 +419,11 @@ class WindowsSecretStore implements SecretStore {
   }
 
   void _deleteRaw(String targetName) {
+    final backend = _credentialBackend;
+    if (backend != null) {
+      backend.deleteRaw(targetName);
+      return;
+    }
     final bindings = _bindings;
     final targetPtr = targetName.toNativeUtf16();
     try {

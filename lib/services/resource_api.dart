@@ -45,13 +45,21 @@ extension ResourceWorkflowApi on McDevApi {
     required String itemId,
     required String action,
     required Map<String, dynamic> payload,
-  }) => _postJson(
-    Uri.https(
-      'mc-launcher.webapp.163.com',
-      '/items/categories/$resourceCategory/$itemId/$action',
-    ),
-    payload,
-  );
+  }) async {
+    final safeCategory = McDevApi._validatePathSegment(
+      resourceCategory,
+      'resourceCategory',
+    );
+    final safeItemId = McDevApi._validatePathSegment(itemId, 'itemId');
+    final safeAction = McDevApi._validatePathSegment(action, 'action');
+    return _postJson(
+      Uri.https(
+        'mc-launcher.webapp.163.com',
+        '/items/categories/$safeCategory/$safeItemId/$safeAction',
+      ),
+      payload,
+    );
+  }
 
   Future<ResourceOptions> fetchResourceOptions() async {
     final result = await _getJson(
@@ -143,10 +151,9 @@ extension ResourceWorkflowApi on McDevApi {
     if (signature == null || signature.isEmpty || url == null || url.isEmpty) {
       throw McDevException('上传响应缺少地址或签名，文件尚未加入资源', uri);
     }
-    // Match the website's signed JSON serialization exactly.
-    final signedBody = jsonEncode(
-      result,
-    ).replaceAll('":', '": ').replaceAll(',', ', ');
+    // Match the website's signed JSON serialization exactly without mutating
+    // commas or `":` inside string values.
+    final signedBody = encodeSignedResourceJson(result);
     return UploadedResourceFile(
       url: url,
       name: name,
@@ -204,4 +211,38 @@ extension ResourceWorkflowApi on McDevApi {
     }
     return result;
   }
+}
+
+/// Encodes JSON with Python `json.dumps` default separators (`: ` and `, `)
+/// without modifying commas or colons inside string literals.
+String encodeSignedResourceJson(Object? value) {
+  final buffer = StringBuffer();
+  _writeSignedResourceJson(buffer, value);
+  return buffer.toString();
+}
+
+void _writeSignedResourceJson(StringBuffer buffer, Object? value) {
+  if (value is Map) {
+    buffer.write('{');
+    var first = true;
+    for (final entry in value.entries) {
+      if (!first) buffer.write(', ');
+      first = false;
+      buffer.write(jsonEncode(entry.key.toString()));
+      buffer.write(': ');
+      _writeSignedResourceJson(buffer, entry.value);
+    }
+    buffer.write('}');
+    return;
+  }
+  if (value is List) {
+    buffer.write('[');
+    for (var i = 0; i < value.length; i++) {
+      if (i > 0) buffer.write(', ');
+      _writeSignedResourceJson(buffer, value[i]);
+    }
+    buffer.write(']');
+    return;
+  }
+  buffer.write(jsonEncode(value));
 }

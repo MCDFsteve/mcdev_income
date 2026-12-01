@@ -22,6 +22,8 @@ class _ModsPageState extends State<ModsPage> {
   String? _salesError;
   Map<String, int> _salesById = {};
   DateTime? _salesUpdatedAt;
+  int _modsRequest = 0;
+  int _salesRequest = 0;
 
   double _buttonWidthWithIcon(BuildContext context, String label) {
     final ore = OreTheme.of(context);
@@ -41,23 +43,56 @@ class _ModsPageState extends State<ModsPage> {
   @override
   void initState() {
     super.initState();
+    LoginCookieHelper.sessionRevision.addListener(_onSessionChanged);
     _loadMods();
   }
 
   @override
   void dispose() {
+    LoginCookieHelper.sessionRevision.removeListener(_onSessionChanged);
     _modsScrollController.dispose();
     super.dispose();
   }
 
+  void _onSessionChanged() {
+    if (!mounted) {
+      return;
+    }
+    _salesRequest++;
+    setState(() {
+      _mods = [];
+      _error = null;
+      _salesById = {};
+      _salesError = null;
+      _salesLoading = false;
+      _salesUpdatedAt = null;
+    });
+    _loadMods();
+  }
+
   Future<void> _loadMods() async {
+    final request = ++_modsRequest;
+    final category = _category;
+    _salesRequest++;
+
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+        _salesLoading = false;
+        _salesError = null;
+        _salesById = {};
+        _salesUpdatedAt = null;
+      });
+    }
+
     final cookieHeader = widget.apiFactory == null
         ? await LoginCookieHelper.buildCookieHeader()
         : '';
+    if (!mounted || request != _modsRequest) {
+      return;
+    }
     if (cookieHeader.isEmpty && widget.apiFactory == null) {
-      if (!mounted) {
-        return;
-      }
       setState(() {
         _mods = [];
         _loading = false;
@@ -66,17 +101,10 @@ class _ModsPageState extends State<ModsPage> {
       return;
     }
 
-    if (mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-
-    final api = _createApi(cookieHeader);
+    final api = _createApi(cookieHeader, category);
     try {
       final mods = await api.fetchMods(onlyPriced: false, onlyPublished: false);
-      if (!mounted) {
+      if (!mounted || request != _modsRequest) {
         return;
       }
       setState(() {
@@ -88,10 +116,10 @@ class _ModsPageState extends State<ModsPage> {
         _salesUpdatedAt = null;
       });
       if (mods.isNotEmpty) {
-        _loadSales(cookieHeader, mods);
+        _loadSales(cookieHeader, mods, category);
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && request == _modsRequest) {
         setState(() {
           _loading = false;
           _error = error.toString();
@@ -106,9 +134,9 @@ class _ModsPageState extends State<ModsPage> {
     return category == ModCategory.pe ? 'pe' : 'pc';
   }
 
-  McDevApi _createApi(String cookieHeader) =>
-      widget.apiFactory?.call(modCategoryValue(_category)) ??
-      McDevApi(cookie: cookieHeader, category: modCategoryValue(_category));
+  McDevApi _createApi(String cookieHeader, ModCategory category) =>
+      widget.apiFactory?.call(modCategoryValue(category)) ??
+      McDevApi(cookie: cookieHeader, category: modCategoryValue(category));
 
   Future<Map<String, int>> _fetchSalesInBatches(
     McDevApi api,
@@ -117,11 +145,12 @@ class _ModsPageState extends State<ModsPage> {
     DateTime endDate,
     String platform,
     String category,
+    int request,
   ) async {
     const batchSize = 10;
     final result = <String, int>{};
     for (var i = 0; i < ids.length; i += batchSize) {
-      if (!mounted) {
+      if (!mounted || request != _salesRequest) {
         return result;
       }
       final batch = ids.sublist(i, min(i + batchSize, ids.length));
@@ -132,12 +161,20 @@ class _ModsPageState extends State<ModsPage> {
         platform: platform,
         category: category,
       );
+      if (!mounted || request != _salesRequest) {
+        return result;
+      }
       result.addAll(batchResult);
     }
     return result;
   }
 
-  Future<void> _loadSales(String cookieHeader, List<ModItem> mods) async {
+  Future<void> _loadSales(
+    String cookieHeader,
+    List<ModItem> mods,
+    ModCategory category,
+  ) async {
+    final request = ++_salesRequest;
     if (!mounted) {
       return;
     }
@@ -155,13 +192,13 @@ class _ModsPageState extends State<ModsPage> {
       _salesError = null;
     });
 
-    final api = _createApi(cookieHeader);
+    final api = _createApi(cookieHeader, category);
     try {
       final ids = mods.map((mod) => mod.id).toList();
       final now = DateTime.now();
       final start7 = now.subtract(const Duration(days: 7));
-      final platform = _analysisCategory(_category);
-      final category = platform;
+      final platform = _analysisCategory(category);
+      final analysisCategory = platform;
       bool allZero(Map<String, int> map) =>
           map.isNotEmpty && map.values.every((value) => value == 0);
       var salesMap = await _fetchSalesInBatches(
@@ -170,8 +207,12 @@ class _ModsPageState extends State<ModsPage> {
         start7,
         now,
         platform,
-        category,
+        analysisCategory,
+        request,
       );
+      if (!mounted || request != _salesRequest) {
+        return;
+      }
       if (salesMap.isEmpty || allZero(salesMap)) {
         final start30 = now.subtract(const Duration(days: 30));
         salesMap = await _fetchSalesInBatches(
@@ -180,10 +221,11 @@ class _ModsPageState extends State<ModsPage> {
           start30,
           now,
           platform,
-          category,
+          analysisCategory,
+          request,
         );
       }
-      if (!mounted) {
+      if (!mounted || request != _salesRequest) {
         return;
       }
       setState(() {
@@ -192,7 +234,7 @@ class _ModsPageState extends State<ModsPage> {
         _salesUpdatedAt = DateTime.now();
       });
     } catch (error) {
-      if (mounted) {
+      if (mounted && request == _salesRequest) {
         setState(() {
           _salesLoading = false;
           _salesError = error.toString();
@@ -408,19 +450,17 @@ class _ModsPageState extends State<ModsPage> {
                     ],
                     selected: {_category},
                     buttonWidth: segmentButtonWidth,
-                    onSelectionChanged: _loading
-                        ? null
-                        : (value) {
-                            final next = value.first;
-                            if (next == _category) {
-                              return;
-                            }
-                            setState(() {
-                              _category = next;
-                              _mods = [];
-                            });
-                            _loadMods();
-                          },
+                    onSelectionChanged: (value) {
+                      final next = value.first;
+                      if (next == _category) {
+                        return;
+                      }
+                      setState(() {
+                        _category = next;
+                        _mods = [];
+                      });
+                      _loadMods();
+                    },
                   ),
                   OutlinedButton.icon(
                     onPressed: _loading ? null : _loadMods,

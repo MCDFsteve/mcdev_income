@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -39,9 +40,21 @@ Future<Directory> preparePerformancePatch(
     if (sha256.convert(bytes).toString() != entry.value) {
       throw const DevelopmentStorageException('性能补丁资源校验失败，未注入。');
     }
-    final temporary = File('${target.path}.tmp');
-    await temporary.writeAsBytes(bytes, flush: true);
-    await temporary.rename(target.path);
+    final temporary = File(
+      '${target.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}',
+    );
+    try {
+      await temporary.writeAsBytes(bytes, flush: true);
+      await temporary.rename(target.path);
+    } finally {
+      if (await temporary.exists()) {
+        try {
+          await temporary.delete();
+        } on FileSystemException {
+          // Already renamed or removed.
+        }
+      }
+    }
   }
   return directory;
 }

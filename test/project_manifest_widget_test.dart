@@ -129,7 +129,20 @@ void main() {
           final details = find.byWidgetPredicate(
             (widget) => widget is OreIconButton && widget.tooltip == '查看项目包详情',
           );
-          await tester.ensureVisible(details);
+          if (width < 720) {
+            await tester.scrollUntilVisible(
+              details,
+              200,
+              scrollable: find
+                  .descendant(
+                    of: find.byKey(const ValueKey('development-single-column')),
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
+            );
+          } else {
+            await tester.ensureVisible(details);
+          }
           await tester.pumpAndSettle();
           await tester.tap(details);
           await tester.pumpAndSettle();

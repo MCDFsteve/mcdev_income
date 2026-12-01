@@ -10,6 +10,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:intl/intl.dart';
 import 'core/preferences.dart';
 import 'core/secret_store.dart';
+import 'core/vdf_runner.dart';
 export 'core/preferences.dart';
 export 'core/secret_store.dart';
 

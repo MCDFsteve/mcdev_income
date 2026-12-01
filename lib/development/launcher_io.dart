@@ -851,16 +851,31 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
     }
   }
 
-  Future<void> _saveJson(File file, Object value) async {
+  Future<void> _writeTextAtomically(
+    File file,
+    String contents, {
+    String suffix = '.tmp',
+  }) async {
     await file.parent.create(recursive: true);
-    final temp = File('${file.path}.tmp-${Random.secure().nextInt(1 << 30)}');
+    final temp = File(
+      '${file.path}$suffix-$pid-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}',
+    );
     try {
-      await temp.writeAsString(jsonEncode(value), flush: true);
+      await temp.writeAsString(contents, flush: true);
       await temp.rename(file.path);
     } finally {
-      if (await temp.exists()) await temp.delete();
+      if (await temp.exists()) {
+        try {
+          await temp.delete();
+        } on FileSystemException {
+          // Already moved or cleaned up.
+        }
+      }
     }
   }
+
+  Future<void> _saveJson(File file, Object value) =>
+      _writeTextAtomically(file, jsonEncode(value));
 
   @override
   Future<void> refresh() async {
@@ -1293,9 +1308,12 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
             ZipDecoder().decodeStream(input),
             stage.path,
             control: _control,
+            maxEntries: modMaxArchiveEntries,
+            maxFileBytes: modMaxArchiveFileBytes,
+            maxTotalBytes: modMaxArchiveTotalBytes,
           );
         } finally {
-          input.close();
+          await input.close();
         }
         source = stage.path;
       } else if (type != FileSystemEntityType.directory) {
@@ -1734,15 +1752,27 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
     final originalOptions = await options.exists()
         ? await options.readAsString(encoding: gameOptionsEncoding)
         : '';
-    final stagingOptions = File('${options.path}.mcdev-tmp');
     IOSink? output;
+    var outputClosed = false;
+    void writeLog(String text) {
+      final sink = output;
+      if (outputClosed || sink == null) return;
+      try {
+        sink.write(text);
+      } on StateError {
+        outputClosed = true;
+      }
+    }
+
+    void writeLogLine(String line) => writeLog('$line\n');
     ModLogServer? modLogs;
     final nativeFilters = <ModNativeErrorFilter>[];
     final subscriptions = <StreamSubscription<Object?>>[];
     String? runtimeFailure;
     try {
       if (disableSound) await soundOptions.capture(originalOptions);
-      await stagingOptions.writeAsString(
+      await _writeTextAtomically(
+        options,
         mergeGameOptions(originalOptions, {
           if (disableSound) 'audio_main': '0',
           ...frameLimitOptions(
@@ -1760,9 +1790,8 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
           // launcher nickname. Keep each managed prefix's player independent.
           'mp_username': _playerName,
         }),
-        flush: true,
+        suffix: '.mcdev-tmp',
       );
-      await stagingOptions.rename(options.path);
       final chosen = packs
           .where((pack) => selectedPacks.contains(pack.uuid))
           .toList();
@@ -2039,12 +2068,15 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
         'AssertCacheDir': _winPath(assertDir.path),
       });
       output = File(logPath!).openWrite();
-      _writePythonReloadLog = (text) => output?.write(text);
-      output.writeln(
-        '[INFO] 准备测试游戏：${game.version} · ${effectiveRenderer.label}',
+      unawaited(
+        output.done.catchError((Object _) {
+          outputClosed = true;
+        }),
       );
+      _writePythonReloadLog = writeLog;
+      writeLogLine('[INFO] 准备测试游戏：${game.version} · ${effectiveRenderer.label}');
       if (_pythonReloadFailure != null) {
-        output.writeln('[WARN] $_pythonReloadFailure');
+        writeLogLine('[WARN] $_pythonReloadFailure');
       }
       final diagnostics = await _runtime.createDiagnostics();
       await diagnostics.prepare();
@@ -2053,14 +2085,14 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
         sources: modCapture.sources,
         onText: (text) {
           if (generation == _launchGeneration) {
-            output?.write(text);
+            writeLog(text);
             aiBridge?.addModLog(text);
           }
         },
         onNativeLine: (line) {
           if (generation != _launchGeneration) return;
           final diagnostic = classifyNativeDiagnostic(line);
-          if (diagnostic != null) output?.write(diagnostic.logLine);
+          if (diagnostic != null) writeLog(diagnostic.logLine);
         },
       );
       args.addAll(['loggingIP=127.0.0.1', 'loggingPort=${modLogs.port}']);
@@ -2117,12 +2149,12 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
         },
       );
       running = true;
-      output.writeln('[INFO] 游戏进程已创建，PID=${_game!.pid}；等待世界加载。');
+      writeLogLine('[INFO] 游戏进程已创建，PID=${_game!.pid}；等待世界加载。');
       subscriptions.add(
         diagnostics.watch().listen(
           (event) {
             if (generation != _launchGeneration) return;
-            output?.write(event.logLine);
+            writeLog(event.logLine);
             if (event.fatal && runtimeFailure == null) {
               runtimeFailure = event.message;
               error = event.message;
@@ -2132,7 +2164,7 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
             }
           },
           onError: (Object _) {
-            output?.writeln('[WARN] 游戏诊断采集已中断。');
+            writeLogLine('[WARN] 游戏诊断采集已中断。');
           },
         ),
       );
@@ -2144,10 +2176,7 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
       _notify();
       final drains = <Future<void>>[];
       for (final stream in [_game!.stdout, _game!.stderr]) {
-        final filter = ModNativeErrorFilter(
-          modCapture.sources,
-          (text) => output?.write(text),
-        );
+        final filter = ModNativeErrorFilter(modCapture.sources, writeLog);
         nativeFilters.add(filter);
         final done = Completer<void>();
         subscriptions.add(
@@ -2181,29 +2210,37 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
           _activatePythonReload(pythonFiles, executable, bridge, _game!),
         );
         var polling = false;
-        _pythonReloadTimer = Timer.periodic(const Duration(seconds: 1), (
-          _,
-        ) async {
-          if (polling ||
-              generation != _launchGeneration ||
-              !identical(bridge, _pythonReloadBridge)) {
-            return;
-          }
-          polling = true;
-          try {
-            final report = await bridge.poll();
-            if (report?['ai_error'] != null &&
-                aiBridge != null &&
-                _aiFailure == null) {
-              aiBridge?.stop();
-              _aiFailure = 'AI 游戏桥接失败：${report!['ai_error']}';
-              await _pythonReloadLog('[ERROR] $_aiFailure');
+        if (!_disposed) {
+          _pythonReloadTimer = Timer.periodic(const Duration(seconds: 1), (
+            _,
+          ) async {
+            if (_disposed ||
+                polling ||
+                generation != _launchGeneration ||
+                !identical(bridge, _pythonReloadBridge)) {
+              return;
             }
-            _notify();
-          } finally {
-            polling = false;
-          }
-        });
+            polling = true;
+            try {
+              final report = await bridge.poll();
+              if (_disposed ||
+                  generation != _launchGeneration ||
+                  !identical(bridge, _pythonReloadBridge)) {
+                return;
+              }
+              if (report?['ai_error'] != null &&
+                  aiBridge != null &&
+                  _aiFailure == null) {
+                aiBridge?.stop();
+                _aiFailure = 'AI 游戏桥接失败：${report!['ai_error']}';
+                await _pythonReloadLog('[ERROR] $_aiFailure');
+              }
+              _notify();
+            } finally {
+              polling = false;
+            }
+          });
+        }
       }
       if (performanceFiles != null) {
         unawaited(
@@ -2253,13 +2290,14 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
           error = '游戏启动已取消，但窗口尚未退出，请重试退出测试。';
           _notify();
         }
-      } else if (_joinTarget == null && !menuOnly) {
+      } else if (_joinTarget == null && !menuOnly && !_disposed) {
         _lanTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (_disposed) return;
           unawaited(_pollLan());
         });
       }
       final code = await _game!.exitCode;
-      output.writeln(
+      writeLogLine(
         '[${code == 0 ? 'INFO' : 'ERROR'}] 游戏进程退出：$code（0x${(code & 0xffffffff).toRadixString(16).padLeft(8, '0')}）。',
       );
       busy = true;
@@ -2287,8 +2325,9 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
       _pythonReloadTimer?.cancel();
       _pythonReloadTimer = null;
       final reloadBridge = _pythonReloadBridge;
-      await aiBridge?.close();
+      final activeAiBridge = aiBridge;
       aiBridge = null;
+      await activeAiBridge?.close();
       _pythonReloadBridge = null;
       await reloadBridge?.close();
       // A cancelled staging operation must restore its files before another
@@ -2302,21 +2341,43 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
         // releasing streams and the prefix even if the OS reports close errors.
       }
       for (final subscription in subscriptions) {
-        await subscription.cancel();
+        try {
+          await subscription.cancel();
+        } catch (_) {
+          // Best-effort stream cleanup.
+        }
       }
       try {
         await _runtime.terminateHelpers();
       } catch (_) {
-        output?.writeln('[WARN] 运行环境清理失败，下次启动将尝试恢复。');
+        writeLogLine('[WARN] 运行环境清理失败，下次启动将尝试恢复。');
       }
       try {
-        await modLogs?.close();
+        try {
+          await modLogs?.close();
+        } catch (_) {
+          // Continue flushing filters and closing the log sink.
+        }
         for (final filter in nativeFilters) {
           filter.close();
         }
-        _writePythonReloadLog = null;
-        await output?.close();
       } finally {
+        _writePythonReloadLog = null;
+        outputClosed = true;
+        final sink = output;
+        output = null;
+        if (sink != null) {
+          try {
+            await sink.flush();
+          } catch (_) {
+            // Ignore flush errors on shutdown.
+          }
+          try {
+            await sink.close();
+          } catch (_) {
+            // Ignore close errors on shutdown.
+          }
+        }
         _lanPort = null;
         _worldPlayers = [];
         _lanBridge = null;
@@ -2335,11 +2396,11 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
             final text = await options.readAsString(
               encoding: gameOptionsEncoding,
             );
-            await stagingOptions.writeAsString(
+            await _writeTextAtomically(
+              options,
               restoreRenderDragonOptions(text, originalOptions),
-              flush: true,
+              suffix: '.mcdev-tmp',
             );
-            await stagingOptions.rename(options.path);
           } on FileSystemException {
             error ??= '渲染设置恢复失败，请检查开发目录的写入权限。';
           }
@@ -2603,9 +2664,10 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
         // Still close the host if a guest could not finish shutting down.
       }
       final child = _game;
-      if (aiBridge != null) {
-        final acknowledged = await aiBridge!.suspend();
-        _pythonReloadLog(
+      final activeAiBridge = aiBridge;
+      if (activeAiBridge != null) {
+        final acknowledged = await activeAiBridge.suspend();
+        await _pythonReloadLog(
           acknowledged
               ? '[INFO] AI 桥接器已确认停止采样与输入。'
               : '[WARN] AI 桥接器停止确认超时或已断开。',
@@ -2627,9 +2689,18 @@ class NativeDevelopmentLauncher extends DevelopmentLauncher {
 
   @override
   void dispose() {
-    aiBridge?.stop();
     _disposed = true;
+    _closingLan = true;
     _control?.cancelled = true;
+    _lanTimer?.cancel();
+    _lanTimer = null;
+    _pythonReloadTimer?.cancel();
+    _pythonReloadTimer = null;
+    final activeAiBridge = aiBridge;
+    aiBridge = null;
+    if (activeAiBridge != null) {
+      unawaited(activeAiBridge.close().catchError((Object _) {}));
+    }
     for (final guest in _lanGuests.values) {
       guest.launcher.dispose();
     }

@@ -38,14 +38,28 @@ class _ResourceManagementPageState extends State<ResourceManagementPage> {
   @override
   void initState() {
     super.initState();
+    LoginCookieHelper.sessionRevision.addListener(_onSessionChanged);
     _loadResources();
   }
 
   @override
   void dispose() {
+    LoginCookieHelper.sessionRevision.removeListener(_onSessionChanged);
     _scroll.dispose();
     _search.dispose();
     super.dispose();
+  }
+
+  void _onSessionChanged() {
+    if (!mounted) return;
+    setState(() {
+      _items = [];
+      _total = 0;
+      _start = 0;
+      _error = null;
+      _permissions = {};
+    });
+    _loadResources();
   }
 
   Future<McDevApi> _api() async {
@@ -65,6 +79,7 @@ class _ResourceManagementPageState extends State<ResourceManagementPage> {
     McDevApi? api;
     try {
       api = await _api();
+      if (!mounted || generation != _generation) return;
       final page = await api.fetchResources(
         resourceCategory: category,
         start: start,
@@ -72,9 +87,13 @@ class _ResourceManagementPageState extends State<ResourceManagementPage> {
         keyword: query,
         status: status,
       );
+      if (!mounted || generation != _generation) return;
       if (_permissions.isEmpty) {
         try {
-          _permissions = (await api.fetchDeveloperProfile()).userRaw ?? {};
+          final permissions =
+              (await api.fetchDeveloperProfile()).userRaw ?? {};
+          if (!mounted || generation != _generation) return;
+          _permissions = permissions;
         } catch (_) {
           /* Common list operations remain available. */
         }

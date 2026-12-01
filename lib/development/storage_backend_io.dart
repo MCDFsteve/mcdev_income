@@ -53,6 +53,19 @@ Future<DevelopmentStorage> openDevelopmentStorage(
   );
 }
 
+Future<List<String>> collectMigrationExcludedFiles(
+  String source, {
+  bool? isWindows,
+}) async {
+  if (!(isWindows ?? Platform.isWindows)) return const [];
+  final prefixesDir = Directory(p.join(source, 'prefixes'));
+  if (!await prefixesDir.exists()) return const [];
+  return [
+    await for (final entry in prefixesDir.list(followLinks: false))
+      if (_isSessionLease(p.relative(entry.path, from: source))) entry.path,
+  ];
+}
+
 bool _isSessionLease(String relative) {
   final parts = p.split(relative);
   return parts.length == 2 &&
@@ -185,8 +198,12 @@ class NativeDevelopmentStorage implements DevelopmentStorage {
     var dir = p.dirname(p.absolute(lockPath));
     final missing = <String>[];
     while (!await Directory(dir).exists()) {
+      final parent = p.dirname(dir);
+      if (parent == dir) {
+        return p.normalize(p.joinAll([dir, ...missing]));
+      }
       missing.insert(0, p.basename(dir));
-      dir = p.dirname(dir);
+      dir = parent;
     }
     return p.normalize(
       p.joinAll([await Directory(dir).resolveSymbolicLinks(), ...missing]),
@@ -427,15 +444,7 @@ class NativeDevelopmentStorage implements DevelopmentStorage {
       await copyDevelopmentTree(
         source,
         stage.path,
-        excludedFiles: Platform.isWindows
-            ? [
-                await for (final entry in Directory(
-                  p.join(source, 'prefixes'),
-                ).list(followLinks: false))
-                  if (_isSessionLease(p.relative(entry.path, from: source)))
-                    entry.path,
-              ]
-            : const [],
+        excludedFiles: await collectMigrationExcludedFiles(source),
       );
       for (final entry in original.entries.where(
         (entry) => entry.value.type == FileSystemEntityType.link,

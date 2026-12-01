@@ -5,6 +5,7 @@ class LoginCookieHelper {
   static final ValueNotifier<int> sessionRevision = ValueNotifier<int>(0);
   static final StreamController<String?> _expiredController =
       StreamController<String?>.broadcast();
+  static Future<void>? _expiringFuture;
 
   static Stream<String?> get onSessionExpired => _expiredController.stream;
 
@@ -23,7 +24,21 @@ class LoginCookieHelper {
     };
   }
 
-  static Future<void> notifySessionExpired([String? email]) async {
+  static Future<void> notifySessionExpired([String? email]) {
+    final inFlight = _expiringFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final future = _notifySessionExpiredInternal(email);
+    _expiringFuture = future;
+    return future.whenComplete(() {
+      if (identical(_expiringFuture, future)) {
+        _expiringFuture = null;
+      }
+    });
+  }
+
+  static Future<void> _notifySessionExpiredInternal(String? email) async {
     _configure();
     var targetEmail = email;
     if (targetEmail == null || targetEmail.isEmpty) {
@@ -31,6 +46,7 @@ class LoginCookieHelper {
       targetEmail = session?.email;
     }
     await LoginService.markSessionExpired();
+    sessionRevision.value++;
     if (!_expiredController.isClosed) {
       _expiredController.add(targetEmail);
     }
